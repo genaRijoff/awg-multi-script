@@ -743,8 +743,8 @@ chk("DNS и UFW: вход к dnscrypt разрешён и с wgobf0, при вы
 run_and_check("Каскад: только адреса сервера, туда и обратно", "CASCADE_SCRIPT",
               must=[r"-t nat -A PREROUTING -p udp --dport 443 -m addrtype --dst-type LOCAL -j DNAT --to-destination 5\.6\.7\.8:443 -m comment --comment awg-cascade:udp-443",
                     r"-I FORWARD 1 -p tcp -s 5\.6\.7\.8 --sport 443 -j ACCEPT -m comment --comment awg-cascade:tcp-8443"])
-run_and_check("tun2socks: вся подсеть в таблицу 100", "T2S_ROUTING_SCRIPT", "start",
-              must=[r"ip rule add from 10\.23\.45\.0/24 lookup 100 priority 100", r"MASQUERADE -m comment --comment awg2-tun-tun0"])
+run_and_check("tun2socks: вся подсеть в таблицу 100, к самим клиентам — по main (соседи видят друг друга)", "T2S_ROUTING_SCRIPT", "start",
+              must=[r"ip rule add from 10\.23\.45\.0/24 lookup 100 priority 100", r"ip rule add to 10\.23\.45\.0/24 lookup main suppress_prefixlength 0 priority 80", r"MASQUERADE -m comment --comment awg2-tun-tun0"])
 os.makedirs(os.path.join(ROOT, "etc/xray"), exist_ok=True)
 with open(os.path.join(ROOT, "etc/xray/state"), "w") as f:
     f.write("active\ntun_mode=tun2socks\n")
@@ -759,6 +759,7 @@ with open(os.path.join(ROOT, "etc/xray/state"), "w") as f:
     f.write("active\ntun_mode=native\n")
 run_and_check("Xray с inbound tun: без NAT — Xray видит адрес клиента (и клиента обфускатора)", "XRAY_ROUTING_SCRIPT", "start",
               must=[r"ip route replace default dev xray0 table 201", r"-D POSTROUTING .* -o xray0 -j MASQUERADE",
+                    r"ip rule add to 10\.23\.45\.0/24 lookup main suppress_prefixlength 0 priority 80", r"ip rule add to 10\.77\.1\.0/24 lookup main suppress_prefixlength 0 priority 80",
                     r"ip rule add from 10\.77\.1\.6 lookup 201 priority 201",
                     r"-t nat -I POSTROUTING 1 -s 10\.77\.1\.0/24 -o xray0 -j RETURN -m comment --comment awg2-tun-xray0"],
               must_not=[r"-A POSTROUTING .* -o xray0 -j MASQUERADE"])
@@ -767,7 +768,8 @@ os.remove(os.path.join(ROOT, "xray.peers.wgobf"))
 with open(os.path.join(ROOT, "etc/amnezia/amneziawg/exits_peers.list.wgobf"), "w") as f:
     f.write("10.77.1.7|nl\n10.77.1.8\n10.77.1.9|gone\n")
 run_and_check("Exit-ноды: ECMP и персональная нода (и у клиентов обфускатора)", "EXITS_SCRIPT", "start",
-              must=[r"nexthop dev awg-exit-de weight 1 nexthop dev awg-exit-nl weight 1",
+              must=[r"ip rule add to 10\.23\.45\.0/24 lookup main suppress_prefixlength 0 priority 80",
+                    r"nexthop dev awg-exit-de weight 1 nexthop dev awg-exit-nl weight 1",
                     r"ip route replace default dev awg-exit-nl table 211",
                     r"ip rule add from 10\.23\.45\.2 lookup 211 priority 202",
                     r"ip rule add from 10\.23\.45\.3 lookup 202 priority 202",
@@ -795,7 +797,7 @@ chk("сторож exit-нод: таймер раз в 30 с, служба зов
 rc, out, _ = bash('echo 10.23.45.2 > "$WARP_PEERS"; printf "10.77.1.5\\n" > "$WARP_PEERS.wgobf"; echo "$WARP_PEERS"')
 run_and_check("WARP (хук usque): клиенты AWG и обфускатора — в таблицу 200, MSS и для wgobf0", "USQUE_UP_HOOK",
               must=[r"ip rule add from 10\.23\.45\.2 lookup 200 priority 200",
-                    r"ip rule add from 10\.77\.1\.5 lookup 200 priority 200",
+                    r"ip rule add from 10\.77\.1\.5 lookup 200 priority 200", r"ip rule add to 10\.23\.45\.0/24 lookup main suppress_prefixlength 0 priority 80",
                     r"-i warp0 -o wgobf0 -p tcp .*TCPMSS"])
 bash('rm -f "$WARP_PEERS" "$WARP_PEERS.wgobf"')
 run_and_check("WG+обфускатор: правила по метке", "WGOBF_FW", "up",
@@ -3576,6 +3578,18 @@ def rt_table(t):
         return json.load(open(os.path.join(RT_DIR, f"table.{t}.json")))
     except (OSError, ValueError):
         return []
+
+
+# Обновление awg2: туннель уже работает — правило «к клиентам — по main» ставится
+# сразу и одно; без туннелей — не нужно
+rc, out, _ = rbash(REFRESH + 'rm -rf "$RT_DIR"; helpers_refresh; ip rule show; echo ===; '
+                   'ip rule add from 10.23.45.2 lookup 200 priority 200; echo old > "$STATE_DIR/version"; helpers_refresh; '
+                   'echo old > "$STATE_DIR/version"; helpers_refresh; ip rule show; '
+                   'ip route get 10.23.45.3 from 10.23.45.2; rm -rf "$RT_DIR"')
+before, _, after = out.partition("===")
+chk("обновление awg2: туннель работает — клиенты в нём сразу видят соседей (к подсети — по main, правило одно); без туннеля — не нужно",
+    "suppress_prefixlength" not in before and after.count("from all to 10.23.45.0/24 lookup main suppress_prefixlength 0") == 1
+    and "10.23.45.3 from 10.23.45.2 dev awg0" in after and "lookup 200" in after, out)
 
 
 def rt_reset():

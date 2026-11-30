@@ -80,6 +80,7 @@ XRAY_TABLE=201
 EXITS_TABLE=202
 EXITS_TABLE_BASE=210
 EXITS_TABLE_MAX=249
+RT_LOCAL_PRIO=80        # «к клиентам VPN — по main»: раньше РФ-правил (85, 90) и таблиц туннелей
 
 WARP_IF="warp0"
 WARP_DIR="/etc/wgcf"
