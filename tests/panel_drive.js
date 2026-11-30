@@ -1173,8 +1173,12 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     const fake = async (r) => {
       const body = r.request().postData() || "";
       if (body.includes('["warp","status"]')) return r.fulfill({ contentType: "application/json", body: JSON.stringify({
-        ok: true, rc: 0, data: { backend: "wg", configured: true, up: true, scout: "0.13.2" }, log: "  Туннель : ● WARP FRA\n" }) });
-      if (body.includes('"scout-update"')) sent.push(body);
+        ok: true, rc: 0, data: { backend: "wg", configured: true, up: true, scout: "0.13.2", health: true, autopilot: false,
+          country: "DE", obfs: "Jc 6 · Jmin 10 · Jmax 50 · I1" }, log: "  Туннель : ● WARP FRA\n" }) });
+      if (body.includes('"scout-update"') || body.includes('"autopilot"') || body.includes('"obfs"')) {
+        sent.push(body);
+        if (body.includes('"autopilot"')) return r.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, rc: 0, data: null, log: "" }) });
+      }
       return r.continue();
     };
     await page.route("**/api/**", fake);
@@ -1186,9 +1190,20 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
       if (del < 0 || !/Обновить скаут/.test(order[del + 1] || "")) throw new Error("кнопки: " + order.join(" | "));
       await page.waitForSelector("text=сейчас 0.13.2");
       await shot("31b-warp-scout");
+      // Автопилот: переключатель с страной поиска в подписи → «warp autopilot on»
+      await page.waitForSelector("[data-name=warp-autopilot] >> text=в стране DE");
+      await page.click("[data-name=warp-autopilot] .item");
+      await page.waitForFunction(() => document.querySelector("[data-name=warp-autopilot] .switch.on"));
+      if (!sent.some((b) => b.includes('["warp","autopilot","on"]'))) throw new Error("автопилот не ушёл в awg2: " + sent.join(" "));
+      // Экран endpoint: текущая обфускация и «Подобрать обфускацию» (страна пустая → auto)
+      await nav("/tunnels/warp/endpoint", R + "[data-name=warp-obfs] >> text=Jc 6 · Jmin 10 · Jmax 50");
+      await page.click("button:has-text('Подобрать обфускацию')");
+      await page.waitForFunction(() => /Подбор обфускации WARP/.test(document.body.textContent));
+      if (!sent.some((b) => b.includes('["warp","obfs","auto"]'))) throw new Error("подбор не ушёл в awg2: " + sent.join(" "));
+      await nav("/tunnels/warp", R + "button:has-text('Обновить скаут')");
       await page.click("button:has-text('Обновить скаут')");
       await page.waitForFunction(() => /Обновление warpscout/.test(document.body.textContent));
-      if (!sent.length) throw new Error("обновление не ушло в awg2");
+      if (!sent.some((b) => b.includes("scout-update"))) throw new Error("обновление не ушло в awg2");
     } finally {
       await page.unroute("**/api/**", fake);
     }

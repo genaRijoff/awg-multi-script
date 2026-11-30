@@ -130,6 +130,10 @@ async def warp_screen(cb: CallbackQuery, state: FSMContext, arg: str = "") -> No
     if wg:
         hints.append("📥 Импорт — свой wgcf-profile.conf, если регистрация отсюда не проходит")
     if wg and conf:
+        hints.append("🔎 Поиск endpoint — лучший узел Cloudflare вместе с обфускацией AmneziaWG, с которой он прошёл")
+        hints.append("🎭 Обфускация — подобрать, когда WARP режут: первый пакет (QUIC, DNS, STUN, SIP), потом перебор, до 15 минут")
+        hints.append("🛩 Автопилот — WARP замолчал: клиенты напрямую, а он ищет другой узел"
+                     + (f" в стране {esc(d['country'])}" if d.get("country") else "") + " и возвращает WARP")
         hints.append("🔄 Обновить скаут — последняя версия warpscout для поиска endpoint"
                      + (f" (сейчас {esc(d['scout'])})" if d.get("scout") else ""))
     await ui.render(cb, "<b>☁️ WARP (Cloudflare)</b>\n" + ui.pre(r.log, 1500, tail=False)
@@ -143,6 +147,9 @@ async def warp_screen(cb: CallbackQuery, state: FSMContext, arg: str = "") -> No
         ("🔑 Ключ Warp+", warp.data("key")) if wg and conf else None,
         ("📥 Импорт профиля", warp.data("import")) if wg else None,
         ("🔎 Поиск endpoint", warp.data("ep")) if wg and conf else None,
+        ("🎭 Обфускация", warp.data("obfs")) if wg and conf else None,
+        (f"{'✅' if d.get('autopilot') else '⬜️'} Автопилот",
+         warp.data("ap", "off" if d.get("autopilot") else "on")) if wg and conf else None,
         ("🔄 Обновить скаут", warp.data("scout")) if wg and conf else None,
         ("🔀 Сменить бэкенд", warp.data("backend")),
         ("🗑 Удалить", warp.data("rm")) if conf else None,
@@ -152,6 +159,19 @@ async def warp_screen(cb: CallbackQuery, state: FSMContext, arg: str = "") -> No
 @warp("scout")
 async def _warp_scout(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
     await jobs.start(cb, "Обновление warpscout", "warp", "scout-update", back_to="warp")
+
+
+@warp("obfs")
+async def _warp_obfs(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
+    await jobs.start(cb, "Подбор обфускации WARP", "warp", "obfs", "auto", back_to="warp")
+
+
+@warp("ap")
+async def _warp_ap(cb: CallbackQuery, state: FSMContext, v: str) -> None:
+    r = await api.call("warp", "autopilot", "on" if v == "on" else "off")
+    if not r.ok:
+        await cb.answer(r.message[:190], show_alert=True)
+    await warp_screen(cb, state)
 
 
 @warp("install")

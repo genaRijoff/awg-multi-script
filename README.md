@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-ffffff?style=flat-square&labelColor=000000)](https://opensource.org/licenses/MIT)
 [![Platform](https://img.shields.io/badge/Ubuntu%2024%20%2F%20Debian%2012%2B-E95420?style=flat-square&logo=ubuntu&logoColor=white)](https://ubuntu.com/)
 [![Protocol](https://img.shields.io/badge/AWG-2.0%20%2F%203.1-00d4ff?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-v1.2.70-ff6b00?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-v1.2.71-ff6b00?style=flat-square)](#)
 
 <br>
 
@@ -190,9 +190,22 @@ H клиентам нужны новые конфиги (бот и панель 
 
 - **WARP: поиск endpoint** (Туннели → WARP → 🔎 Поиск endpoint, бэкенд wg) — сканер
   [warpscout](https://github.com/vernette/warpscout) замеряет адреса Cloudflare с этого
-  сервера и ставит лучший в профиль на ходу. Ставится сам при первом поиске; обновить —
-  **🔄 Обновить скаут** (там же, `awg2 api warp scout-update`), аккаунт сканера остаётся.
-  Не нашёл — в журнале его же слова о причине; пустой скан повторяется один раз.
+  сервера и ставит лучший в профиль на ходу — вместе с обфускацией AmneziaWG (`Jc`,
+  `Jmin`, `Jmax`, `I1`), с которой узел прошёл. Узлы, которые DPI рвёт посреди сессии,
+  отсеиваются (`-P`). Ключи профиля свои: у сканера своя учётная запись. Страна поиска
+  запоминается. Ставится сам при первом поиске; сборке не хватает нужных ключей —
+  обновляется сама; обновить вручную — **🔄 Обновить скаут** (`awg2 api warp scout-update`),
+  аккаунт сканера остаётся. Не нашёл — в журнале его же слова о причине; пустой скан
+  повторяется один раз.
+- **WARP режут: 🎭 Подобрать обфускацию** (там же, `awg2 api warp obfs [СТРАНА]`) — сначала
+  готовые первые пакеты `I1` (QUIC, DNS, STUN, SIP, случайный), потом перебор мусорных
+  пакетов (`find-junk`, до 10 минут). Найденное — сразу в профиль, warp0 пересобирается.
+  Узел и обфускация переживают перевыпуск профиля (ключ Warp+, переустановка).
+- **🛩 Автопилот WARP** (там же, `awg2 api warp autopilot on|off`) — WARP замолчал: health-check
+  уводит клиентов напрямую, а автопилот ищет другой узел в той же стране и сразу пробует
+  вернуть WARP; не нашёл — WARP вернётся сам, как раньше. Не чаще раза в 30 минут, ход — в
+  журнале health-check. Работает вместе с health-check: включает его, а выключенный
+  health-check выключает и автопилот.
 - **Шифрованный DNS** (Туннели → Шифрованный DNS) — dnscrypt-proxy на сервере: DNS-запросы
   клиентов AWG и WG + обфускатора прозрачно уходят в него и дальше по DoH, DoT (853) закрыт.
   Конфиги клиентов не меняются. Перехват на `wgobf0` стоит и до того, как обфускатор
@@ -890,6 +903,6 @@ python3 tests/test_kernel_routing.py  # маршруты туннелей на �
 
 *Сообщество [AWG-Toolza](https://t.me/awgToolza)*
 
-**AWG Toolza v1.2.70** · MIT License
+**AWG Toolza v1.2.71** · MIT License
 
 </div>

@@ -4655,68 +4655,199 @@ rc, out, _ = bash("trap '_on_interrupt INT' INT; kill -INT $$; sleep 1; echo AFT
 chk("Ctrl+C в меню — «Прервано» и смерть от SIGINT, а не exit 130", rc == -2 and "Прервано" in out and "AFTER" not in out, (rc, out))
 chk("TERM — смерть от SIGTERM", bash("trap '_on_interrupt TERM' TERM; kill -TERM $$; echo AFTER")[0] == -15)
 
-# ── warpscout: поиск endpoint WARP и обновление сканера ──────
+# ── warpscout: поиск endpoint WARP, обфускация, автопилот ──
 print("warpscout")
 WS = os.path.join(TMP, "ws")
 os.makedirs(os.path.join(WS, "bin"), exist_ok=True)
 with open(os.path.join(WS, "bin", "warpscout"), "w") as f:
     f.write(r"""#!/bin/bash
-# Заглушка warpscout: WS_MODE — что печатает скан; версия — из файла
+# Заглушка warpscout: WS_MODE — что находит скан. -conf ФАЙЛ — конфиг лучшего
+# узла с обфускацией скана (свой ключ сканера), -o — отчёт со списком узлов.
 case "$1" in
   version) cat "$WS/ver" 2>/dev/null || echo 0.13.2; exit 0 ;;
   register) echo '{}' > "${3:-warpscout-account.json}"; exit 0 ;;
 esac
 echo "$PWD" > "$WS/cwd"; : > warpscout-report-1.txt
+printf '%s\n' "$*" >> "$WS/args"; printf '%q ' "$@" >> "$WS/argv"; echo >> "$WS/argv"
 n=$(( $(cat "$WS/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$WS/n"
+conf="" rep="" gen="" target="" jc=6 jmin=10 jmax=50 i1='<b 0xc2default>' prev=""
+for a in "$@"; do
+  case "$prev" in -conf) conf="$a" ;; -o) rep="$a" ;; -gen-i1) gen="$a" ;; -target) target="$a" ;;
+    -jc) jc="$a" ;; -jmin) jmin="$a" ;; -jmax) jmax="$a" ;; -i1) i1="$a" ;; esac
+  prev="$a"
+done
+[[ -n "$gen" ]] && i1="<b 0x$gen|&>"
+found() {
+  echo "Phase 2: verifying tunnels (proto=awg): done"
+  [[ -n "$conf" ]] || return 0
+  printf '[Interface]\nPrivateKey = SCANNERKEY\nAddress = 172.16.0.9/32\nDNS = 1.1.1.1\nJc = %s\nJmin = %s\nJmax = %s\nI1 = %s\n\n[Peer]\nPublicKey = CFKEY\nAllowedIPs = 0.0.0.0/0\nEndpoint = %s\n' \
+    "$jc" "$jmin" "$jmax" "$i1" "$1" > "$conf"
+}
 case "$WS_MODE" in
-  old) printf '\033[32mENDPOINT  PING\033[0m\n162.159.193.10:2408  0.36ms\n162.159.193.10:2408\n' ;;
-  new) echo "Phase 1: probing reachable WARP ports: reachable ports [2408 500]"; echo "Phase 2: verifying tunnels (proto=awg): done"
-       echo 188.114.96.20:2408; echo "Report: warpscout-report-1.txt" ;;
-  flaky) (( n == 1 )) && { echo "Phase 2: verifying tunnels (proto=awg): done"; exit 0; }; echo 162.159.195.7:2408 ;;
-  fail) echo "Using cached WARP account" ; echo "error: account rejected by Cloudflare (401)" >&2; exit 1 ;;
+  ok) found 188.114.96.20:2408 ;;
+  flaky) (( n == 1 )) && { echo "no working endpoints found"; exit 0; }; found 162.159.195.7:2408 ;;
+  fail) echo "Using cached WARP account"; echo "error: account rejected by Cloudflare (401)" >&2; exit 1 ;;
+  ancient) [[ "$(cat "$WS/ver" 2>/dev/null)" == 0.20.0 ]] || { echo "flag provided but not defined: -P" >&2; exit 2; }
+           found 188.114.97.1:2408 ;;
+  gen) [[ "$gen" == stun ]] && found 162.159.192.77:2408 || echo "no working endpoints found" ;;
+  junk|junknone)
+    if [[ "$1" == find-junk ]]; then
+      echo "Attempt 1: jc=5 jmin=20 jmax=80"
+      [[ "$WS_MODE" == junk ]] && echo 'warpscout scan -proto awg -jc 5 -jmin 20 -jmax 80 -i1 "<b 0xdead> <t>"'
+      exit 0
+    fi
+    [[ -z "$gen" && "$jc" == 5 ]] && found 188.114.99.5:2408 || echo "no working endpoints found" ;;
+  list)
+    [[ -n "$rep" ]] && printf 'ENDPOINT\n162.159.192.9:4500\n188.114.96.1:2408\n' > "$rep"
+    [[ -n "$conf" && "$target" == 162.159.192.9 ]] && found 162.159.192.9:4500 ;;
 esac
+exit 0
 """)
 os.chmod(os.path.join(WS, "bin", "warpscout"), 0o755)
 WSPRE = (f'WS="{WS}"; export WS; WARPSCOUT_BIN="{WS}/bin/warpscout"; WARPSCOUT_DIR="{WS}/acc"; '
-         'WARPSCOUT_ACCOUNT="$WARPSCOUT_DIR/warpscout-account.json"; warp_backend() { echo wg; }; '
-         'mkdir -p "${WARP_CONF%/*}" "${WARP_PROFILE%/*}"; printf "[Peer]\nEndpoint = 1.2.3.4:2408\n" > "$WARP_CONF"; '
-         'cp "$WARP_CONF" "$WARP_PROFILE"; ')
+         'WARPSCOUT_ACCOUNT="$WARPSCOUT_DIR/warpscout-account.json"; WARPSCOUT_FOUND="$WARPSCOUT_DIR/found.conf"; '
+         'warp_backend() { echo wg; }; '
+         'mkdir -p "${WARP_CONF%/*}" "${WARP_PROFILE%/*}"; '
+         'printf "[Interface]\\nPrivateKey = MYKEY\\nAddress = 172.16.0.2/32\\n\\n[Peer]\\nPublicKey = CFKEY\\nEndpoint = 1.2.3.4:2408\\n" > "$WARP_CONF"; '
+         'cp "$WARP_CONF" "$WARP_PROFILE"; rm -f "$WARP_SCOUT_COUNTRY"; ')
 
 
-def ws(mode, code="warp_endpoint_best"):
-    for f in ("n", "cwd"):
+def ws(mode, code="warp_endpoint_best", keep=False):
+    for f in ("n", "cwd", "args", "argv"):
         if os.path.exists(os.path.join(WS, f)):
             os.remove(os.path.join(WS, f))
-    return bash(WSPRE + f"export WS_MODE={mode}; {code}; echo \"rc=$?\"; grep Endpoint \"$WARP_CONF\"")
+    pre = WSPRE if not keep else WSPRE.split("mkdir -p")[0]
+    return bash(pre + f"export WS_MODE={mode}; {code}; echo \"rc=$?\"; echo ===; cat \"$WARP_CONF\"")
 
 
-rc, out, _ = ws("old")
-chk("warpscout 0.13: таблица и лучший адрес последней строкой — endpoint в профиле, аккаунт зарегистрирован",
-    "rc=0" in out and "Endpoint = 162.159.193.10:2408" in out and os.path.exists(os.path.join(WS, "acc", "warpscout-account.json")), out)
-rc, out, _ = ws("new")
-chk("warpscout поновее: ход скана и строка отчёта после адреса — адрес всё равно найден",
-    "rc=0" in out and "Endpoint = 188.114.96.20:2408" in out, out)
+def wsf(name):
+    p = os.path.join(WS, name)
+    return open(p).read() if os.path.exists(p) else ""
+
+
+rc, out, _ = ws("ok")
+conf = out.split("===")[-1]
+iface = conf.split("[Peer]")[0]
+chk("поиск узла: -P и -conf; в профиль — узел и обфускация сканера, ключи и адрес — свои",
+    "rc=0" in out and "Endpoint = 188.114.96.20:2408" in conf and "PrivateKey = MYKEY" in conf and "SCANNERKEY" not in conf
+    and "Address = 172.16.0.2/32" in conf and all(x in iface for x in ("Jc = 6", "Jmin = 10", "Jmax = 50", "I1 = <b 0xc2default>"))
+    and " -P " in wsf("args") and "-conf " in wsf("args") and "Обфускация AmneziaWG: Jc 6 · Jmin 10 · Jmax 50 · I1" in out
+    and os.path.exists(os.path.join(WS, "acc", "warpscout-account.json")), [out, wsf("args")])
+chk("копия профиля wgcf — та же; конфиг сканера не остаётся",
+    "Endpoint = 188.114.96.20:2408" in bash(WSPRE.split("mkdir -p")[0] + 'cat "$WARP_PROFILE"')[1]
+    and not os.path.exists(os.path.join(WS, "acc", "found.conf")), wsf("args"))
 chk("скан идёт в каталоге warpscout (не в /), его отчёты не копятся",
-    open(os.path.join(WS, "cwd")).read().strip() == os.path.join(WS, "acc")
+    wsf("cwd").strip() == os.path.join(WS, "acc")
     and not [f for f in os.listdir(os.path.join(WS, "acc")) if f.startswith("warpscout-report")], os.listdir(os.path.join(WS, "acc")))
+rc, out, _ = ws("ok", keep=True)
+chk("обфускация в профиле — скан проверяет узлы с ней же (I1 — одним аргументом)",
+    "rc=0" in out and r"-jc 6 -jmin 10 -jmax 50 -i1 \<b\ 0xc2default\>" in wsf("argv") and "Обфускация AmneziaWG" not in out,
+    [out, wsf("argv")])
 rc, out, _ = ws("flaky")
-chk("первый скан пустой (сбой сети на миг) — второй, адрес применён",
+chk("первый скан пустой (сбой сети на миг) — второй, узел применён",
     "сканирую ещё раз" in out and "rc=0" in out and "Endpoint = 162.159.195.7:2408" in out, out)
 rc, out, _ = ws("fail")
-chk("warpscout упал — его же слова о причине, а не «UDP режут»; endpoint прежний",
-    "rc=1" in out and "account rejected by Cloudflare (401)" in out and "режут" not in out
-    and "Endpoint = 1.2.3.4:2408" in out and "Обновить скаут" in out, out)
+chk("warpscout упал — его же слова о причине; профиль прежний; подсказка «Подобрать обфускацию»",
+    "rc=1" in out and "account rejected by Cloudflare (401)" in out and "Endpoint = 1.2.3.4:2408" in out
+    and "Jc =" not in out.split("===")[-1] and "Подобрать обфускацию" in out, out)
+rc, out, _ = ws("ok", 'warp_endpoint_best de; echo "C=$(cat "$WARP_SCOUT_COUNTRY")"; warp_endpoint_best auto >/dev/null; '
+                      'warp_endpoint_best >/dev/null; [[ -e "$WARP_SCOUT_COUNTRY" ]] || echo C-GONE')
+args = wsf("args").splitlines()
+chk("страна: DE запоминается, auto — она же, «любая» — забыта",
+    "C=DE" in out and "C-GONE" in out and "-country DE" in args[0] and "-country DE" in args[1] and "-country" not in args[2], [out, args])
+rc, out, _ = ws("ok", 'warp_endpoint_best xx1')
+chk("страна не две буквы — отказ без скана", "rc=1" in out and "две буквы" in out and not wsf("args"), out)
 inst = ('curl() { local o; while (( $# )); do [[ "$1" == -o ]] && o="$2"; shift; done; '
-        'printf \'#!/bin/sh\necho 0.16.1 > "$WS/ver"\n\' > "$o"; }; ')
-rc, out, _ = ws("old", 'echo 0.13.2 > "$WS/ver"; ' + inst + "warpscout_update")
+        'printf \'#!/bin/sh\necho 0.20.0 > "$WS/ver"\n\' > "$o"; }; ')
+rc, out, err = ws("ancient", 'echo 0.13.2 > "$WS/ver"; ' + inst + "warp_endpoint_best")
+out += err
+chk("старая сборка не знает -P — обновляется сама и сканирует снова", "rc=0" in out and "не хватает нужных ключей" in out
+    and "Endpoint = 188.114.97.1:2408" in out and wsf("ver").strip() == "0.20.0", out)
+os.remove(os.path.join(WS, "acc", ".updated"))
+rc, out, _ = ws("gen", "warp_obfs_find")
+conf = out.split("===")[-1]
+gens = [ln for ln in wsf("args").splitlines() if "-gen-i1" in ln]
+chk("«Подобрать обфускацию»: quic и dns мимо, stun подошёл — его I1 в профиле (спецсимволы целы)",
+    "rc=0" in out and "«quic» — рабочих узлов нет" in out and "Подошёл первый пакет «stun»" in out
+    and "I1 = <b 0xstun|&>" in conf and "Endpoint = 162.159.192.77:2408" in conf and len(gens) == 3
+    and all(" -P " in g for g in gens), [out, gens])
+rc, out, _ = ws("junk", "warp_obfs_find")
+conf = out.split("===")[-1]
+chk("готовые первые пакеты не прошли — перебор find-junk: его набор и узел — в профиле",
+    "rc=0" in out and "подбираю мусорные пакеты перебором" in out and "подобрана перебором" in out
+    and all(x in conf for x in ("Jc = 5", "Jmin = 20", "Jmax = 80", "I1 = <b 0xdead> <t>", "Endpoint = 188.114.99.5:2408"))
+    and "find-junk -gen-i1 random -plain -a" in wsf("args"), [out, wsf("args")])
+rc, out, _ = ws("junknone", "warp_obfs_find")
+chk("перебор ничего не нашёл — профиль прежний, совет про usque",
+    "rc=1" in out and "Перебор не нашёл рабочий набор" in out and "usque" in out and "Endpoint = 1.2.3.4:2408" in out, out)
+rc, out, _ = bash(WSPRE + 'export WS_MODE=list; warp_find_endpoint; echo "rc=$?"; cat "$WARP_CONF"', stdin="2\n1\n")
+chk("список узлов: выбранный проверяется ещё раз (-target) — узел и его обфускация в профиле",
+    "rc=0" in out and "Endpoint = 162.159.192.9:4500" in out and "Jc = 6" in out and "-target 162.159.192.9" in wsf("args"), out)
+rc, out, _ = bash(WSPRE + 'export WS_MODE=list; warp_find_endpoint; echo "rc=$?"; cat "$WARP_CONF"', stdin="2\n2\n")
+chk("выбранный узел повторную проверку не прошёл — профиль не тронут", "rc=1" in out and "не прошла" in out
+    and "Endpoint = 1.2.3.4:2408" in out, out)
+# Поднятый warp0: обфускация та же — адрес на ходу; другая — warp0 заново
+LIVE = ('warp_is_up() { return 0; }; _warp_endpoint_live() { echo "LIVE $1"; }; '
+        'warp_wg_bringup() { echo BRINGUP; }; ip() { echo "ip $*"; }; ')
+rc, out, _ = ws("ok", LIVE + "warp_endpoint_best")
+chk("warp0 поднят, обфускации не было — warp0 пересобран (wireguard → amneziawg)",
+    "rc=0" in out and "ip link del warp0" in out and "BRINGUP" in out and "LIVE" not in out, out)
+rc, out, _ = ws("ok", LIVE + "warp_endpoint_best", keep=True)
+chk("warp0 поднят, обфускация та же — только новый адрес на ходу", "rc=0" in out and "LIVE 188.114.96.20:2408" in out
+    and "BRINGUP" not in out, out)
+# Перевыпуск профиля (ключ Warp+, переустановка) — найденное остаётся
+rc, out, _ = bash(WSPRE.split("mkdir -p")[0] + 'wgcf() { printf "[Interface]\\nPrivateKey = NEWKEY\\nAddress = 172.16.0.3/32\\n\\n[Peer]\\n'
+                  'PublicKey = CFKEY\\nEndpoint = engage.cloudflareclient.com:2408\\n" > "$WARP_PROFILE"; }; '
+                  '_wgcf_generate; cat "$WARP_CONF"')
+chk("перевыпуск профиля (Warp+): новый ключ, а узел и обфускация — найденные",
+    "PrivateKey = NEWKEY" in out and "Endpoint = 188.114.96.20:2408" in out and "Jc = 6" in out and "engage" not in out, out)
+# Автопилот
+AP = os.path.join(WS, "awg2-stub")
+with open(AP, "w") as f:
+    f.write('#!/bin/sh\necho "$*" >> "$WS/ap-calls"\n[ -e "$WS/ap-fail" ] && exit 1\nexit 0\n')
+os.chmod(AP, 0o755)
+APRE = WSPRE + f'SCRIPT_PATH="{AP}"; : > "$WARP_AUTOPILOT"; rm -f "$WARP_AUTOPILOT_LAST" "$WARP_HEALTH_LOG"; '
+for f in ("ap-calls", "ap-fail"):
+    if os.path.exists(os.path.join(WS, f)):
+        os.remove(os.path.join(WS, f))
+rc, out, _ = bash(APRE + '_warp_autopilot; echo "a=$?"; _warp_autopilot; echo "b=$?"; cat "$WARP_HEALTH_LOG"')
+chk("автопилот: «awg2 api warp endpoint auto», не чаще раза в 30 минут, в журнале — новый узел",
+    "a=0" in out and "b=1" in out and wsf("ap-calls").strip() == "api warp endpoint auto"
+    and "AUTOPILOT: WARP не отвечает — ищу другой узел" in out and "AUTOPILOT: новый узел" in out, [out, wsf("ap-calls")])
+open(os.path.join(WS, "ap-fail"), "w").close()
+rc, out, _ = bash(APRE + '_warp_autopilot; echo "a=$?"; cat "$WARP_HEALTH_LOG"; rm -f "$WARP_AUTOPILOT_LAST" "$WARP_AUTOPILOT"; '
+                  '_warp_autopilot; echo "off=$?"; : > "$WARP_AUTOPILOT"; echo usque > "$WARP_BACKEND_FILE"; _warp_autopilot; '
+                  'echo "usque=$?"; rm -f "$WARP_BACKEND_FILE"')
+chk("автопилот: узел не найден — в журнале так и сказано; выключен или usque — не ищет",
+    "a=1" in out and "рабочий узел не найден" in out and "off=1" in out and "usque=1" in out, out)
+os.remove(os.path.join(WS, "ap-fail"))
+rc, out, _ = bash(APRE + 'echo 2 > "$WARP_HEALTH_FAILS"; ip() { return 0; }; ping() { :; }; warp_ping() { return 1; }; '
+                  'warp_failover() { echo FAILOVER; }; _warp_autopilot() { echo AUTOPILOT; return 0; }; '
+                  'warp_health_recover() { echo RECOVER; }; ( warp_health_run ); cat "$WARP_HEALTH_LOG"')
+chk("сторож: третий провал — клиенты напрямую, затем автопилот и сразу попытка вернуть WARP",
+    out.index("FAILOVER") < out.index("AUTOPILOT") < out.index("RECOVER") and "FAILOVER: клиенты идут напрямую" in out, out)
+rc, out, _ = bash(APRE + 'ip() { [[ "$1 $2" == "link del" ]] && echo "DEL"; return 0; }; warp_ping() { return 1; }; '
+                  'warp_wg_bringup() { :; }; _warp_autopilot() { echo AUTOPILOT; }; tunnel_conflict() { :; }; '
+                  'rm -f "$WARP_HEALTH_RETRY"; warp_health_recover')
+chk("попытка вернуть WARP: узел молчит — warp0 снят, автопилот ищет другой", "DEL" in out and "AUTOPILOT" in out, out)
+rc, out, _ = bash(WSPRE + '_warp_health_emit && cat "$WARP_HEALTH_SCRIPT"')
+chk("скрипт сторожа несёт автопилот и путь к awg2", "_warp_autopilot ()" in out and "SCRIPT_PATH=" in out
+    and "WARP_AUTOPILOT_GAP=" in out, out[-500:])
+rc, out, _ = bash(WSPRE + 'warp_configured() { return 0; }; unit_active() { return 1; }; warp_health_on() { : > "$WARP_DIR/hon"; }; '
+                  'api_main warp autopilot on; [[ -e "$WARP_DIR/hon" ]] && echo HEALTH-ON; rm -f "$WARP_DIR/hon"; '
+                  '[[ -e "$WARP_AUTOPILOT" ]] && echo FLAG; api_main warp status | grep -E \'"(autopilot|obfs)"\'; '
+                  'warp_health_off; [[ -e "$WARP_AUTOPILOT" ]] || echo FLAG-GONE')
+chk("api: автопилот включает и health-check; статус — автопилот и обфускация; без health-check автопилота нет",
+    "HEALTH-ON" in out and "FLAG" in out and '"autopilot": true' in out and '"obfs": ""' in out and "FLAG-GONE" in out, out)
+rc, out, _ = ws("old", 'echo 0.13.2 > "$WS/ver"; ' + inst.replace("0.20.0", "0.16.1") + "warpscout_update")
 chk("«Обновить скаут»: официальный установщик, версия было → стало", "rc=0" in out and "warpscout 0.13.2 → 0.16.1" in out, out)
-rc, out, _ = ws("old", inst + "warpscout_update")
+rc, out, _ = ws("old", inst.replace("0.20.0", "0.16.1") + "warpscout_update")
 chk("«Обновить скаут» на последней — «уже последняя версия»", "rc=0" in out and "0.16.1 — уже последняя версия" in out, out)
 rc, out, _ = ws("old", 'curl() { return 22; }; warpscout_update')
 chk("установщик не скачался — понятная ошибка", "rc=1" in out and "Не скачался установщик warpscout" in out, out)
 rc, out, _ = bash(WSPRE + "api_main warp status")
 chk("api warp status: версия сканера (scout)", '"scout": "0.16.1"' in out, out[-300:])
 rc, out, _ = bash(WSPRE + "api_main warp")
-chk("api warp: scout-update в списке команд", "scout-update" in out, out[-300:])
+chk("api warp: scout-update, obfs и autopilot в списке команд", "scout-update" in out and "obfs" in out and "autopilot" in out, out[-300:])
 
 summary()

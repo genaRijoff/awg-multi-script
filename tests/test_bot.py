@@ -1174,16 +1174,36 @@ async def run():
     # WARP (wg, настроен): кнопка «Обновить скаут» и версия сканера в подсказке
     async def warp_call(*args, **kw):
         if args[:2] == ("warp", "status"):
-            return botapi.Result(True, 0, {"backend": "wg", "configured": True, "up": True, "scout": "0.13.2"},
+            return botapi.Result(True, 0, {"backend": "wg", "configured": True, "up": True, "scout": "0.13.2",
+                                           "autopilot": WARP_AP[0], "country": "DE", "obfs": "Jc 6 · Jmin 10 · Jmax 50 · I1"},
                                  "  Туннель : ● WARP FRA", "")
+        if args[:2] == ("warp", "autopilot"):
+            WARP_AP[0] = args[2] == "on"
+            return botapi.Result(True, 0, None, "Автопилот", "")
         return await real_call(*args, **kw)
+    WARP_AP = [False]
+    from awgbot.sections import tunnels as tunmod
     botapi.call = warp_call
+    real_jobs_start = tunmod.jobs.start
+    started = []
+
+    async def fake_start(target, title, *args, **kw):
+        started.append((title, args))
+    tunmod.jobs.start = fake_start
     try:
         text, buttons = screen(await press("warp"))
+        chk("экран WARP: «🔄 Обновить скаут» рядом с поиском endpoint, в подсказке — версия warpscout",
+            ("🔄 Обновить скаут", "warp:scout") in buttons and "сейчас 0.13.2" in text, [text, buttons])
+        chk("экран WARP: «🎭 Обфускация» и автопилот (выключен), в подсказке — страна поиска",
+            ("🎭 Обфускация", "warp:obfs") in buttons and ("⬜️ Автопилот", "warp:ap:on") in buttons
+            and "в стране DE" in text, [text, buttons])
+        text, buttons = screen(await press("warp:ap:on"))
+        chk("автопилот включается кнопкой — экран обновлён", ("✅ Автопилот", "warp:ap:off") in buttons and WARP_AP[0], buttons)
+        await press("warp:obfs")
+        chk("«🎭 Обфускация» — задача «warp obfs auto»", started and started[-1][1] == ("warp", "obfs", "auto"), started)
     finally:
         botapi.call = real_call
-    chk("экран WARP: «🔄 Обновить скаут» рядом с поиском endpoint, в подсказке — версия warpscout",
-        ("🔄 Обновить скаут", "warp:scout") in buttons and "сейчас 0.13.2" in text, [text, buttons])
+        tunmod.jobs.start = real_jobs_start
     al.api.data = real_data
 
     CL = {"newer": True, "sections": [{"version": "v1.2.1", "title": "2026-10-08",

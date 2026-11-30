@@ -70,9 +70,16 @@ _wgcf_register() {
 }
 
 _wgcf_generate() {
+  local keep=""
+  # Найденный узел и обфускация (поиск, «Подобрать обфускацию») переживают
+  # перевыпуск профиля — ключ Warp+, переустановка
+  if [[ -f "$WARP_CONF" ]] && grep -q '^Endpoint' "$WARP_CONF" && mktmp keep; then cp "$WARP_CONF" "$keep"; fi
   (cd "$WARP_DIR" && wgcf generate) >/dev/null 2>&1 && [[ -f "$WARP_PROFILE" ]] \
     || { err "wgcf generate не сработал"; return 1; }
   install -m 600 "$WARP_PROFILE" "$WARP_CONF"
+  if [[ -n "$keep" ]] && py warp-merge "$WARP_CONF" "$keep" &>/dev/null; then
+    py warp-merge "$WARP_PROFILE" "$keep" &>/dev/null || true
+  fi
   ok "Профиль: $WARP_CONF"
 }
 
@@ -369,6 +376,26 @@ warp_failover() {
   echo failed > "$WARP_STATE.failed"
 }
 
+# Автопилот: WARP молчит — другой узел той же страны (awg2 api warp endpoint auto:
+# скан и перенос в профиль), не чаще раза в WARP_AUTOPILOT_GAP секунд. Клиенты
+# к этому времени уже напрямую. 0 — узел найден и записан в профиль.
+_warp_autopilot() {
+  local now last
+  [[ -f "$WARP_AUTOPILOT" && -x "$WARPSCOUT_BIN" && -x "$SCRIPT_PATH" ]] || return 1
+  [[ "$(cat "$WARP_BACKEND_FILE" 2>/dev/null)" != usque ]] || return 1
+  now=$(date +%s); last=$(cat "$WARP_AUTOPILOT_LAST" 2>/dev/null || echo 0)
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  (( now - last >= WARP_AUTOPILOT_GAP )) || return 1
+  echo "$now" > "$WARP_AUTOPILOT_LAST"
+  echo "$(date '+%F %T') AUTOPILOT: WARP не отвечает — ищу другой узел" >> "$WARP_HEALTH_LOG"
+  if timeout 900 "$SCRIPT_PATH" api warp endpoint auto >/dev/null 2>&1; then
+    echo "$(date '+%F %T') AUTOPILOT: новый узел $(awk -F' = ' '/^Endpoint/{print $2; exit}' "$WARP_CONF")" >> "$WARP_HEALTH_LOG"
+    return 0
+  fi
+  echo "$(date '+%F %T') AUTOPILOT: рабочий узел не найден — WARP вернётся сам, когда ответит" >> "$WARP_HEALTH_LOG"
+  return 1
+}
+
 warp_health_recover() {
   local r="$WARP_HEALTH_RETRY" n i src
   n=$(( $(cat "$r" 2>/dev/null || echo 0) + 1 ))
@@ -384,7 +411,12 @@ warp_health_recover() {
     if ! { ip link show "$WARP_IF" &>/dev/null && warp_ping; }; then warp_failover; return 0; fi
   else
     WARP_NO_RT=1 warp_wg_bringup 2>/dev/null || return 0
-    if ! warp_ping; then ip link del "$WARP_IF" 2>/dev/null; return 0; fi
+    if ! warp_ping; then
+      ip link del "$WARP_IF" 2>/dev/null
+      # Узел так и молчит — автопилот ищет другой: следующая попытка пойдёт через него
+      _warp_autopilot || true
+      return 0
+    fi
     src=$(ip -4 -o addr show dev "$WARP_IF" 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
     rt_up "$WARP_IF" "$WARP_TABLE" "$WARP_PEERS" "$src" || { warp_failover; return 0; }
   fi
@@ -421,13 +453,17 @@ warp_health_run() {
   else
     echo "$(date '+%F %T') FAILOVER: клиенты идут напрямую, WARP вернётся сам" >> "$WARP_HEALTH_LOG"
   fi
+  # Автопилот: клиенты уже не ждут — другой узел и сразу попытка вернуть WARP
+  if _warp_autopilot; then warp_health_recover; fi
+  return 0
 }
 
 _warp_health_emit() {
   emit_script "$WARP_HEALTH_SCRIPT" 'warp_health_run' WARP_IF WARP_TABLE WARP_STATE WARP_CONF WARP_PEERS \
     WARP_BACKEND_FILE WARP_HEALTH_LOG WARP_HEALTH_FAILS WARP_HEALTH_RETRY XRAY_IF XRAY_UNIT T2S_UNIT EXITS_UNIT "${RT_FUNCS[@]}" \
+    SCRIPT_PATH WARPSCOUT_BIN WARP_AUTOPILOT WARP_AUTOPILOT_LAST WARP_AUTOPILOT_GAP \
     unit_active warp_is_up xray_is_up t2s_is_up exits_is_up tunnel_conflict \
-    warp_awg_params warp_wg_bringup warp_ping warp_failover warp_health_recover warp_health_run
+    warp_awg_params warp_wg_bringup warp_ping warp_failover _warp_autopilot warp_health_recover warp_health_run
 }
 
 warp_health_on() {
@@ -457,7 +493,8 @@ EOF
 
 warp_health_off() {
   remove_unit awg-warp-healthcheck.timer awg-warp-healthcheck.service
-  rm -f "$WARP_HEALTH_SCRIPT" "$WARP_HEALTH_FAILS" "$WARP_HEALTH_RETRY"
+  # Автопилот живёт в health-check: без него он не работает
+  rm -f "$WARP_HEALTH_SCRIPT" "$WARP_HEALTH_FAILS" "$WARP_HEALTH_RETRY" "$WARP_AUTOPILOT" "$WARP_AUTOPILOT_LAST"
 }
 
 # ── warpscout: поиск рабочего endpoint ────────────────────
@@ -505,51 +542,188 @@ warpscout_update() {
   else ok "warpscout ${was:+$was → }$now"; fi
 }
 
-# Скан warpscout: в stdout — его вывод без цветов. Каталог — свой: туда же он
+# Запуск warpscout: в stdout — его вывод без цветов. Каталог — свой: туда же он
 # пишет отчёт скана (иначе — в текущий, хоть в /), отчёты не копятся.
-_warpscout_scan() {
-  ( cd "$WARPSCOUT_DIR" && HOME="${HOME:-/root}" "$WARPSCOUT_BIN" scan -p awg -a "$WARPSCOUT_ACCOUNT" "$@" ) \
-    2>&1 </dev/null | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tr -d '\r'
+# WS_TIMEOUT — предел в секундах: по нему SIGINT, и find-junk отдаёт лучшее найденное.
+_warpscout_run() {
+  (
+    cd "$WARPSCOUT_DIR" || exit 1
+    if [[ -n "${WS_TIMEOUT:-}" ]]; then HOME="${HOME:-/root}" timeout -s INT "$WS_TIMEOUT" "$WARPSCOUT_BIN" "$@"
+    else HOME="${HOME:-/root}" "$WARPSCOUT_BIN" "$@"; fi
+  ) 2>&1 </dev/null | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tr -d '\r'
   rm -f "$WARPSCOUT_DIR"/warpscout-report-*.txt 2>/dev/null
   return 0
 }
 
-# Лучший endpoint по замерам warpscout → сразу в профиль. $1 — страна (DE, NL...).
-# Ответ — строка «IP:порт» (последняя такая: новые версии печатают ход скана и
-# после него). Пусто — ещё раз (сбой сети на миг), потом — его же слова о причине.
+# Ключей -P, -conf, -gen-i1 и find-junk нет у старых сборок: не узнала ключ —
+# поставить последнюю и повторить. Обновление — раз в 10 минут, не на каждый скан.
+_warpscout_go() {
+  local out mark="$WARPSCOUT_DIR/.updated"
+  out=$(_warpscout_run "$@")
+  if grep -qE 'flag provided but not defined|unknown (command|subcommand)' <<< "$out" \
+     && [[ -z "$(find "$mark" -mmin -10 2>/dev/null)" ]]; then
+    touch "$mark"
+    info "Этой сборке warpscout не хватает нужных ключей — ставлю последнюю..." >&2
+    _warpscout_install >&2 && out=$(_warpscout_run "$@")
+  fi
+  printf '%s\n' "$out"
+}
+
+_warpscout_scan() { _warpscout_go scan -p awg -a "$WARPSCOUT_ACCOUNT" "$@"; }
+
+# Обфускация профиля WARP → ключи скана: узлы проверяются с тем, с чем поднимется
+# warp0. Нет её в профиле — сканер берёт свою (и она уйдёт в профиль с узлом).
+WS_ARGS=()
+_warpscout_param_args() {
+  local line k v
+  WS_ARGS=()
+  while IFS= read -r line; do
+    k="${line%% = *}"; v="${line#* = }"
+    case "$k" in
+      Jc) WS_ARGS+=(-jc "$v") ;; Jmin) WS_ARGS+=(-jmin "$v") ;; Jmax) WS_ARGS+=(-jmax "$v") ;; I1) WS_ARGS+=(-i1 "$v") ;;
+    esac
+  done < <(warp_awg_params)
+}
+
+# Обфускация профиля одной строкой: «Jc 6 · Jmin 10 · Jmax 50 · I1»; нет — пусто
+warp_obfs_line() {
+  local line k v out=()
+  while IFS= read -r line; do
+    k="${line%% = *}"; v="${line#* = }"
+    if [[ "$k" == I[1-5] ]]; then out+=("$k"); else out+=("$k $v"); fi
+  done < <(warp_awg_params)
+  (( ${#out[@]} )) || return 0
+  printf '%s' "${out[0]}"
+  (( ${#out[@]} > 1 )) && printf ' · %s' "${out[@]:1}"
+  echo
+}
+
+# Страна поиска: две буквы — запомнить (её держит и автопилот), пусто — любая,
+# auto — запомненная. Итог — в WS_CC.
+WS_CC=""
+_warp_country() {
+  local cc="${1:-}"
+  if [[ "$cc" == auto ]]; then
+    cc=$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null || true)
+    [[ "$cc" =~ ^[A-Z]{2}$ ]] || cc=""
+  else
+    [[ -z "$cc" || "$cc" =~ ^[A-Za-z]{2}$ ]] || { err "Страна — две буквы (DE, NL)"; return 1; }
+    cc="${cc^^}"
+    mkdir -p "$WARP_DIR"
+    if [[ -n "$cc" ]]; then echo "$cc" > "$WARP_SCOUT_COUNTRY"; else rm -f "$WARP_SCOUT_COUNTRY"; fi
+  fi
+  WS_CC="$cc"
+}
+
+# Найденное сканером → в профиль: ключи и адрес свои, узел и обфускация — сканера
+# (py warp-merge). warp0 поднят: обфускация та же — новый адрес на ходу, другая —
+# warp0 заново (тип интерфейса wireguard ↔ amneziawg меняется только так).
+# 0 — применено, 2 — не вышло (повтор скана не поможет).
+warp_apply_found() {  # конфиг warpscout
+  local was now ep
+  was=$(warp_awg_params)
+  py warp-merge "$WARP_CONF" "$1" || { err "Конфиг сканера не разобран"; return 2; }
+  [[ -f "$WARP_PROFILE" ]] && py warp-merge "$WARP_PROFILE" "$1" &>/dev/null
+  now=$(warp_awg_params)
+  ep=$(awk -F' = ' '/^Endpoint/{print $2; exit}' "$WARP_CONF")
+  if warp_is_up; then
+    if [[ "$was" == "$now" ]]; then
+      _warp_endpoint_live "$ep"
+    else
+      ip link del "$WARP_IF" 2>/dev/null
+      warp_wg_bringup || { err "warp0 не поднялся с новой обфускацией — профиль: $WARP_CONF"; return 2; }
+    fi
+  fi
+  ok "Endpoint: $ep"
+  [[ "$was" == "$now" ]] || ok "Обфускация AmneziaWG: $(warp_obfs_line)"
+  return 0
+}
+
+# Скан с конфигом лучшего узла (-conf; -P — без узлов, которые DPI рвёт посреди
+# сессии): найденное — сразу в профиль. 0 — применено, 1 — рабочих узлов нет
+# (вывод сканера — в WS_OUT), 2 — найдено, но не применилось.
+WS_OUT=""
+_warp_scan_apply() {
+  rm -f "$WARPSCOUT_FOUND"
+  WS_OUT=$(_warpscout_scan -P "$@" -conf "$WARPSCOUT_FOUND")
+  [[ -s "$WARPSCOUT_FOUND" ]] || return 1
+  warp_apply_found "$WARPSCOUT_FOUND"
+  local rc=$?
+  rm -f "$WARPSCOUT_FOUND"
+  return "$rc"
+}
+
+# Лучший узел по замерам warpscout → в профиль, вместе с обфускацией AmneziaWG, с
+# которой он прошёл. $1 — страна (DE, NL…), пусто — любая, auto — как в прошлый
+# раз (автопилот). Пусто — ещё раз (сбой сети на миг), потом — его же слова о причине.
 warp_endpoint_best() {
-  local best="" out="" try
+  local try rc
   [[ "$(warp_backend)" == wg ]] || { err "Только для бэкенда wg"; return 1; }
-  [[ -z "${1:-}" || "$1" =~ ^[A-Za-z]{2}$ ]] || { err "Страна — две буквы (DE, NL)"; return 1; }
+  _warp_country "${1:-}" || return 1
   _warpscout_ready || return 1
+  _warpscout_param_args
   for try in 1 2; do
-    if (( try == 1 )); then info "Сканирую (до минуты)..."; else info "Пусто — сканирую ещё раз..."; fi
-    out=$(_warpscout_scan -best ${1:+-country "${1^^}"})
-    best=$(grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]+$' <<< "$out" | tail -1 || true)
-    [[ -n "$best" ]] && break
+    if (( try == 1 )); then info "Сканирую (минута-две)..."; else info "Пусто — сканирую ещё раз..."; fi
+    _warp_scan_apply "${WS_ARGS[@]}" ${WS_CC:+-country "$WS_CC"}
+    rc=$?
+    (( rc == 1 )) || return "$(( rc ? 1 : 0 ))"
   done
-  if [[ -z "$best" ]]; then
-    err "warpscout не нашёл рабочий endpoint${1:+ в стране ${1^^}} — его вывод:"
-    _warpscout_tail <<< "$out"
-    info "WARP при этом может работать и на текущем endpoint. Не помогает — «Обновить скаут»"
+  err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $WS_CC} — его вывод:"
+  _warpscout_tail <<< "$WS_OUT"
+  info "WARP при этом может работать и на текущем endpoint. Не помогает — «Подобрать обфускацию»"
+  return 1
+}
+
+# «Подобрать обфускацию»: сначала готовые первые пакеты I1 — они решают чаще
+# всего, потом перебор мусорных пакетов find-junk (до WARP_JUNK_TIME секунд; по
+# SIGINT он отдаёт лучший набор). Найденное — в профиль, как при поиске узла.
+WARP_I1_KINDS=(quic dns stun sip random)
+warp_obfs_find() {  # [страна|auto]
+  local g rc f args=()
+  [[ "$(warp_backend)" == wg ]] || { err "Только для бэкенда wg"; return 1; }
+  _warp_country "${1:-auto}" || return 1
+  _warpscout_ready || return 1
+  for g in "${WARP_I1_KINDS[@]}"; do
+    info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $WS_CC} (минута-две)..."
+    _warp_scan_apply -gen-i1 "$g" ${WS_CC:+-country "$WS_CC"}
+    rc=$?
+    (( rc == 0 )) && { ok "Подошёл первый пакет «$g»"; return 0; }
+    (( rc == 2 )) && return 1
+    warn "«$g» — рабочих узлов нет"
+  done
+  info "Готовые первые пакеты не прошли — подбираю мусорные пакеты перебором (до $(( WARP_JUNK_TIME / 60 )) минут)..."
+  mktmp f || return 1
+  WS_TIMEOUT="$WARP_JUNK_TIME" _warpscout_go find-junk -gen-i1 random -plain -a "$WARPSCOUT_ACCOUNT" > "$f"
+  mapfile -t args < <(py ws-junk "$f" 2>/dev/null)
+  if (( ! ${#args[@]} )); then
+    err "Перебор не нашёл рабочий набор — вывод warpscout:"
+    _warpscout_tail < "$f"
+    info "Сеть режет WARP по WireGuard целиком — остаётся бэкенд usque (MASQUE): «Сменить бэкенд»"
     return 1
   fi
-  warp_endpoint_set "$best"
+  info "Набор найден — выбираю узел с ним..."
+  _warp_scan_apply "${args[@]}" ${WS_CC:+-country "$WS_CC"}
+  rc=$?
+  (( rc == 0 )) && { ok "Обфускация подобрана перебором"; return 0; }
+  (( rc == 1 )) && { err "С найденным набором узел не прошёл повторную проверку — вывод warpscout:"; _warpscout_tail <<< "$WS_OUT"; }
+  return 1
+}
+
+_warp_endpoint_live() {  # ip:порт → поднятому warp0
+  local pub
+  pub=$("$(warp_tool)" show "$WARP_IF" peers 2>/dev/null | head -1)
+  [[ -n "$pub" ]] && "$(warp_tool)" set "$WARP_IF" peer "$pub" endpoint "$1"
 }
 
 warp_endpoint_set() {  # ip:порт
-  local pub
   [[ "$1" =~ ^[0-9.]+:[0-9]+$ ]] || { err "Endpoint — IP:порт, а не «$1»"; return 1; }
   sed -i "s|^Endpoint = .*|Endpoint = $1|" "$WARP_CONF" "$WARP_PROFILE" 2>/dev/null
-  if warp_is_up; then
-    pub=$("$(warp_tool)" show "$WARP_IF" peers | head -1)
-    [[ -n "$pub" ]] && "$(warp_tool)" set "$WARP_IF" peer "$pub" endpoint "$1"
-  fi
+  if warp_is_up; then _warp_endpoint_live "$1"; fi
   ok "Endpoint: $1"
 }
 
 warp_find_endpoint() {
-  local c country rep lines=() i out
+  local c country rep lines=() i out ip
   [[ "$(warp_backend)" == wg ]] || { warn "Только для бэкенда wg"; return 0; }
   echo -e "  ${C}1)${N} Найти лучший и применить"
   echo -e "  ${C}2)${N} Показать список и выбрать"
@@ -560,15 +734,39 @@ warp_find_endpoint() {
     return
   fi
   _warpscout_ready || return 1
-  info "Сканирую (до минуты)..."
+  _warpscout_param_args
+  info "Сканирую (минута-две)..."
   mktmp rep || return 1
-  out=$(_warpscout_scan -plain -o "$rep")
+  out=$(_warpscout_scan -P "${WS_ARGS[@]}" -plain -o "$rep")
   mapfile -t lines < <(grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]+' "$rep" 2>/dev/null | sort -u)
   (( ${#lines[@]} )) || { err "Рабочих endpoint не найдено — вывод warpscout:"; _warpscout_tail <<< "$out"; return 1; }
   for i in "${!lines[@]}"; do printf "  %2d) %s\n" "$((i + 1))" "${lines[$i]}"; done
   read_choice c "${C}  Выбор (0 — отмена): ${N}" 0 "${#lines[@]}" 0
   (( c == 0 )) && return 0
-  warp_endpoint_set "${lines[$((c - 1))]}"
+  ip="${lines[$((c - 1))]}"
+  # Обфускация узла — та, с которой его проверили: конфиг для этого адреса
+  info "Проверяю ${ip%:*} ещё раз..."
+  _warp_scan_apply "${WS_ARGS[@]}" -target "${ip%:*}" && return 0
+  err "Повторная проверка ${ip%:*} не прошла — выбери другой или «Найти лучший»"
+  return 1
+}
+
+# Автопилот: health-check увидел, что WARP молчит, — клиенты уже напрямую, а он
+# ищет другой узел той же страны и пробует вернуть WARP сразу. Работает вместе с
+# health-check: выключили его — выключен и автопилот.
+warp_autopilot() {  # on|off
+  case "${1:-}" in
+    on)
+      [[ "$(warp_backend)" == wg ]] || { err "Автопилот — только для бэкенда wg"; return 1; }
+      warp_configured || { err "WARP не настроен"; return 1; }
+      mkdir -p "$WARP_DIR"; : > "$WARP_AUTOPILOT"
+      unit_active awg-warp-healthcheck.timer || warp_health_on >/dev/null || return 1
+      _warp_health_emit || return 1
+      ok "Автопилот включён: WARP перестал отвечать — клиенты напрямую, а он ищет другой узел$(
+        [[ -s "$WARP_SCOUT_COUNTRY" ]] && echo " в стране $(cat "$WARP_SCOUT_COUNTRY")") и возвращает WARP" ;;
+    off) rm -f "$WARP_AUTOPILOT"; ok "Автопилот выключен" ;;
+    *) err "Автопилот: on | off"; return 1 ;;
+  esac
 }
 
 # ── Бэкенд, статус, удаление ──────────────────────────────
@@ -599,7 +797,7 @@ warp_set_backend() {  # wg|usque — с установкой, если нужн�
 }
 
 warp_status() {
-  local be trace st colo wip n total
+  local be trace st colo wip n total o cc
   be=$(warp_backend)
   echo -e "  Бэкенд    : ${W}$be${N}"
   if warp_is_up; then
@@ -621,6 +819,15 @@ warp_status() {
   fi
   if unit_active awg-warp-healthcheck.timer; then echo -e "  Health    : ${G}● вкл${N}"
   else echo -e "  Health    : ${D}○ выкл${N}"; fi
+  if [[ "$be" == wg && -f "$WARP_CONF" ]]; then
+    o=$(warp_obfs_line)
+    if [[ -n "$o" ]]; then echo -e "  Обфускация: ${W}AmneziaWG${N} ${D}$o${N}"
+    else echo -e "  Обфускация: ${D}нет — чистый WireGuard${N}"; fi
+    if [[ -f "$WARP_AUTOPILOT" ]]; then
+      cc=$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null || true)
+      echo -e "  Автопилот : ${G}● вкл${N} ${D}${cc:+страна $cc}${cc:-любая страна}${N}"
+    else echo -e "  Автопилот : ${D}○ выкл${N}"; fi
+  fi
 }
 
 warp_remove() {
@@ -657,11 +864,13 @@ do_warp_menu() {
       echo -e "  ${C}7)${N} Импорт wgcf-profile.conf"
       echo -e "  ${C}8)${N} Поиск рабочего endpoint (warpscout)"
       echo -e "  ${C}9)${N} Обновить warpscout ${D}— сканер endpoint${N}"
+      echo -e "  ${C}o)${N} Подобрать обфускацию ${D}— WARP режут: первый пакет, затем перебор${N}"
+      echo -e "  ${C}a)${N} Автопилот вкл/выкл ${D}— WARP молчит: другой узел сам${N}"
     fi
     echo -e "  ${C}b)${N} Сменить бэкенд (wg ↔ usque)"
     echo -e "  ${R}d)${N} Удалить WARP"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 9 0 "b|d"
+    read_choice c "${C}  Выбор: ${N}" 0 9 0 "b|d|o|a"
     case "$c" in
       1) if [[ "$be" == wg ]]; then warp_wg_install || true; else warp_usque_install || true; fi ;;
       2) warp_up || true ;;
@@ -672,6 +881,8 @@ do_warp_menu() {
       7) [[ "$be" == wg ]] && { warp_import || true; } ;;
       8) [[ "$be" == wg ]] && { warp_find_endpoint || true; } ;;
       9) [[ "$be" == wg ]] && { warpscout_update || true; } ;;
+      o) [[ "$be" == wg ]] && { warp_obfs_find auto || true; } ;;
+      a) [[ "$be" == wg ]] && { if [[ -f "$WARP_AUTOPILOT" ]]; then warp_autopilot off; else warp_autopilot on || true; fi; } ;;
       b) warp_switch_backend || true ;;
       d) warp_remove || true ;;
       0) return 0 ;;

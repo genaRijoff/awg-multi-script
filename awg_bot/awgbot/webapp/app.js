@@ -4224,7 +4224,12 @@ route(/^\/tunnels\/warp$/, async (ctx) => {
   }
   ctx.put(title("☁️ WARP"), logCard(r.log),
     conf ? switchRow("🩺 Health-check", "WARP не отвечает — клиенты напрямую, а WARP он вернёт сам", d.health,
-      (on) => call("warp", "health", on ? "on" : "off")) : null,
+      async (on) => { await call("warp", "health", on ? "on" : "off"); if (!on && d.autopilot) render(); }) : null,
+    // Автопилот живёт в health-check: включение тянет его за собой, выключение health-check гасит автопилот
+    wg && conf ? h("div", { "data-name": "warp-autopilot" }, switchRow("🛩 Автопилот",
+      "WARP замолчал — клиенты напрямую, а он ищет другой узел" + (d.country ? ` в стране ${d.country}` : "")
+        + " и возвращает WARP. Включает и health-check", d.autopilot,
+      async (on) => { await call("warp", "autopilot", on ? "on" : "off"); if (on && !d.health) render(); })) : null,
     h("div", { class: "actions" },
       conf && !d.up ? btn("▶️ Включить", () => runJob(ctx, "Включение WARP", ["warp", "up"]), "btn-primary") : null,
       d.up ? btn("⏹ Выключить", (b) => quickAsk(b, tunnelDown("WARP"), "WARP выключен", ["warp", "down"])) : null,
@@ -4233,7 +4238,7 @@ route(/^\/tunnels\/warp$/, async (ctx) => {
         conf ? null : "btn-primary"),
       wg && conf ? btn("🔑 Ключ Warp+", () => go("/tunnels/warp/key")) : null,
       wg ? btn("📥 Импорт", () => go("/tunnels/warp/import")) : null,
-      wg && conf ? btn("🔎 Поиск endpoint", () => go("/tunnels/warp/endpoint")) : null,
+      wg && conf ? btn("🔎 Endpoint и обфускация", () => go("/tunnels/warp/endpoint")) : null,
       btn("🔀 Бэкенд", backend),
       btn("📜 Журнал", () => go(d.backend === "usque" ? "/log/usque" : "/log/warp")),
       conf ? btn("🗑 Удалить", (b) => quickAsk(b, "Удалить WARP: аккаунт, профиль, службы?", "WARP удалён", ["warp", "remove"]), "btn-danger") : null,
@@ -4276,14 +4281,33 @@ route(/^\/tunnels\/warp\/endpoint$/, async (ctx) => {
   const cc = h("input", { placeholder: "DE", maxlength: 2, autocapitalize: "characters", autocomplete: "off" });
   const find = (code) => runJob(ctx, `Поиск endpoint WARP${code ? ` (${code})` : ""}`, ["warp", "endpoint", ...(code ? [code] : [])],
     null, { onBack: back });
-  ctx.put(title("🔎 Endpoint WARP"), hint("Перебирает адреса Cloudflare и ставит тот, что отвечает быстрее всех."),
+  const st = (await call("warp", "status").catch(() => null)) || {};
+  const code = () => {
+    const v = cc.value.trim().toUpperCase();
+    if (v && !/^[A-Z]{2}$/.test(v)) { fail(new Error("Две латинские буквы, например DE")); return null; }
+    return v;
+  };
+  // Подбор обфускации: страна — из поля, пусто — та, что в прошлый раз (auto)
+  const obfs = () => {
+    const v = code();
+    if (v === null) return;
+    return runJob(ctx, `Подбор обфускации WARP${v ? ` (${v})` : ""}`, ["warp", "obfs", v || "auto"], null, { onBack: back });
+  };
+  ctx.put(title("🔎 Endpoint WARP"),
+    h("div", { class: "card small", "data-name": "warp-obfs" }, st.obfs ? `Обфускация AmneziaWG: ${st.obfs}` : "Обфускации нет — чистый WireGuard"),
+    hint("Перебирает адреса Cloudflare и ставит тот, что отвечает быстрее всех, вместе с обфускацией AmneziaWG, "
+      + "с которой он прошёл. Узлы, которые DPI рвёт посреди сессии, отсеиваются."),
     btn("🌍 Любая страна", () => find(""), "btn-primary btn-block"),
     h("label", {}, "Или страна выхода — две буквы (DE, NL, FI…)"), cc,
     btn("🔎 Искать в этой стране", () => {
-      const v = cc.value.trim().toUpperCase();
-      if (!/^[A-Z]{2}$/.test(v)) return fail(new Error("Две латинские буквы, например DE"));
+      const v = code();
+      if (!v) return v === "" ? fail(new Error("Две латинские буквы, например DE")) : undefined;
       return find(v);
-    }, "btn-block"));
+    }, "btn-block"),
+    h("h2", {}, "WARP режут"),
+    hint("Подбирает первый пакет (QUIC, DNS, STUN, SIP) и, если не прошёл ни один, — мусорные пакеты перебором. "
+      + "До 15 минут; найденное — в профиль сразу."),
+    btn("🎭 Подобрать обфускацию", obfs, "btn-block"));
 });
 
 // Xray

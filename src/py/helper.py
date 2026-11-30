@@ -1402,6 +1402,104 @@ def cmd_exit_conf_fix(path):
     write_atomic(path, "\n".join(out))
 
 
+# Параметры AmneziaWG в профиле WARP: Cloudflare их не знает, но мусорные
+# пакеты и первый пакет I1 перед рукопожатием проводят его мимо DPI.
+WARP_AWG_KEYS = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"]
+_WARP_NUM = re.compile(r"^\d{1,10}(-\d{1,10})?$")
+
+
+def _ini_pairs(text):
+    """(секция в нижнем регистре, ключ, значение) — строки «Ключ = значение»."""
+    sec = ""
+    for line in text.replace("\r", "").split("\n"):
+        t = line.strip()
+        if t.startswith("["):
+            sec = t.lower()
+            continue
+        k, sep, v = t.partition("=")
+        if sep:
+            yield sec, k.strip(), v.strip()
+
+
+def cmd_warp_merge(dst, src):
+    """Узел и обфускация из конфига warpscout (-conf) — в профиль WARP: Endpoint
+    в [Peer] и параметры AmneziaWG в [Interface]. Ключи и адрес профиля — свои:
+    у сканера своя учётная запись. Параметры, которых в найденном нет (I2…I5),
+    остаются. I1 — произвольная строка («<b 0x…>»), её не трогает ни sed, ни shell."""
+    found, ep = {}, ""
+    for sec, k, v in _ini_pairs(read(src)):
+        if sec == "[interface]" and k in WARP_AWG_KEYS and v:
+            if k[0] in "JSH" and not _WARP_NUM.match(v):
+                die(f"{k} = {v}: не число")
+            if "\n" in v or len(v) > 4096:
+                die(f"{k}: слишком длинное значение")
+            found[k] = v
+        elif sec == "[peer]" and k == "Endpoint":
+            ep = v
+    if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}:\d{1,5}|\[[0-9A-Fa-f:]+\]:\d{1,5}", ep):
+        die("в найденном конфиге нет Endpoint")
+    out, sec, done = [], "", False
+
+    def put_params():
+        while out and not out[-1].strip():
+            out.pop()
+        out.extend(f"{k} = {found[k]}" for k in WARP_AWG_KEYS if k in found)
+        out.append("")
+
+    for line in read(dst).replace("\r", "").split("\n"):
+        t = line.strip()
+        if t.startswith("["):
+            if sec == "[interface]" and not done:
+                put_params()
+                done = True
+            sec = t.lower()
+            out.append(line)
+            continue
+        k = t.partition("=")[0].strip()
+        if sec == "[interface]" and k in found:
+            continue
+        if sec == "[peer]" and k == "Endpoint":
+            out.append(f"Endpoint = {ep}")
+            continue
+        out.append(line)
+    if sec == "[interface]" and not done:
+        put_params()
+        done = True
+    if not done:
+        die("в профиле нет секции [Interface]")
+    write_atomic(dst, "\n".join(out).rstrip("\n") + "\n")
+
+
+def cmd_ws_junk(text_file):
+    """Строка «warpscout scan -proto awg -jc N -jmin N -jmax N [-i1 "…"|-i1 none]»
+    из вывода find-junk → по строке «-jc» «N» … (готовые аргументы скана)."""
+    import shlex
+    cmd = ""
+    for line in read(text_file).replace("\r", "").split("\n"):
+        if re.search(r"\bscan\b.*-jc\s+\d", line):
+            cmd = line.strip()
+    if not cmd:
+        die("find-junk не нашёл набор")
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as e:
+        die(f"команда find-junk не разобрана: {e}")
+    args, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-jc", "-jmin", "-jmax") and i + 1 < len(argv) and _WARP_NUM.match(argv[i + 1]):
+            args += [a, argv[i + 1]]
+            i += 2
+        elif a == "-i1" and i + 1 < len(argv) and "\n" not in argv[i + 1]:
+            args += [a, argv[i + 1]]
+            i += 2
+        else:
+            i += 1
+    if "-jc" not in args:
+        die("в команде find-junk нет -jc")
+    print("\n".join(args))
+
+
 # Хуки awg-quick/wg-quick (PreUp/PostUp/PreDown/PostDown) выполняются через
 # eval от root. Конфиг сервера из бэкапа мог прийти чужой — пропускаем только
 # команды, какие пишет сама Тулза и её прежние версии: iptables/ip6tables,
@@ -3549,6 +3647,7 @@ COMMANDS = {
     "net-of": cmd_net_of, "pick-net": cmd_pick_net, "net-overlaps": cmd_net_overlaps,
     "allowed-except": cmd_allowed_except,
     "rand-key": cmd_rand_key, "phobos-link": cmd_phobos_link, "exit-conf-fix": cmd_exit_conf_fix,
+    "warp-merge": cmd_warp_merge, "ws-junk": cmd_ws_junk,
     "conf-hooks": cmd_conf_hooks, "mod-compat-patch": cmd_mod_compat_patch,
     "xray-link": cmd_xray_link, "xray-default": cmd_xray_default, "xray-add": cmd_xray_add,
     "xray-del": cmd_xray_del, "xray-tags": cmd_xray_tags, "xray-outs": cmd_xray_outs, "xray-restore-clean": cmd_xray_restore_clean, "xray-probe": cmd_xray_probe,
