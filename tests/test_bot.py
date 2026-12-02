@@ -1276,7 +1276,7 @@ async def run():
     fri = int(time.mktime((2026, 10, 16, 13, 0, 0, 0, 0, -1)))     # пятница, 13:00
 
     def support(mark):
-        return [m for n, m in SESSION.sent[mark:] if n == "SendMessage" and "донаты" in (m.text or "")]
+        return [m for n, m in SESSION.sent[mark:] if n == "SendMessage" and "С пятницей" in (m.text or "")]
     admins.add(333, 111)
     sst = {"support_since": fri - 10 * 86400}
     mark = len(SESSION.sent)
@@ -1286,8 +1286,9 @@ async def run():
     await al.support_tick(BOT, sst, fri)
     sup = support(mark)
     rows = sup[0].reply_markup.inline_keyboard if sup and sup[0].reply_markup else []
-    chk("пятница после полудня — владельцу, не админу: одна кнопка «Поддержать 💚» ссылкой, зелёная",
-        [m.chat_id for m in sup] == [111] and len(rows) == 1 and len(rows[0]) == 1
+    chk("пятница после полудня — владельцу, не админу: «☕️ С пятницей!», одна кнопка «☕️ Поддержать» ссылкой, зелёная",
+        [m.chat_id for m in sup] == [111] and "☕️ <b>С пятницей!</b>" in sup[0].text and "💚" in sup[0].text
+        and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0].text.endswith("Поддержать")
         and rows[0][0].url == "https://t.me/awgToolza/156/157" and rows[0][0].style == "success", [sup, rows])
     mark = len(SESSION.sent)
     await al.support_tick(BOT, sst, fri + 3 * 3600)
@@ -1305,6 +1306,58 @@ async def run():
     await al.support_tick(BOT, sst, fri + 14 * 86400)
     chk("выключено в «Уведомлениях» — напоминаний нет", not al.enabled("support") and not support(mark), al.config())
     al.set_enabled("support", True)
+    admins.remove(333, removed_by=111)
+
+    # Поздравление с Новым годом: 1 января в 00:01 по поясу получателя
+    from awgbot import store as ststore
+    tzo = datetime.timezone
+
+    def ny(mark):
+        return [m for n, m in SESSION.sent[mark:] if n == "SendMessage" and "С Новым" in (m.text or "")]
+
+    def at(hours, *a):
+        return datetime.datetime(*a, tzinfo=tzo(datetime.timedelta(hours=hours))).timestamp()
+    admins.add(333, 111)
+    ststore.save(al.NEWYEAR_STATE, {})
+    ststore.save(al.USER_TZ, {})
+    al.remember_tz(333, "Asia/Vladivostok")          # админ открыл Mini App во Владивостоке (UTC+10)
+    al.remember_tz(0, "Europe/Kaliningrad")          # веб-панель — пояс владельца (UTC+2)
+    al.remember_tz(111, "Mars/Olympus")              # такого пояса нет — не запоминаем
+    al.remember_tz(111, "../../etc/passwd")
+    chk("пояс: из Mini App — свой, у владельца — из веб-панели; несуществующий не запоминается",
+        str(al.user_zone(333)) == "Asia/Vladivostok" and str(al.user_zone(111)) == "Europe/Kaliningrad"
+        and set(ststore.load(al.USER_TZ)) == {"333", "0"}, ststore.load(al.USER_TZ))
+    mark = len(SESSION.sent)
+    w = await al.newyear_tick(BOT, at(10, 2027, 1, 1, 0, 0, 30))
+    chk("Владивосток 00:00:30 — ещё рано; проснуться через 30 с, ровно к 00:01", not ny(mark) and abs(w - 30) < 1, w)
+    await al.newyear_tick(BOT, at(10, 2027, 1, 1, 0, 1))
+    got = ny(mark)
+    chk("00:01 во Владивостоке — поздравление админу (спасибо за поддержку и за Тулзу, без кнопок); у владельца ещё 2026",
+        [m.chat_id for m in got] == [333] and "🎄 <b>С Новым 2027 годом!</b>" in got[0].text and "спасибо за поддержку" in got[0].text
+        and "пользуешься AWG Toolza" in got[0].text and not got[0].reply_markup, got)
+    mark = len(SESSION.sent)
+    w = await al.newyear_tick(BOT, at(2, 2026, 12, 31, 23, 50))
+    chk("владелец в Калининграде: 23:50 — ждём 11 минут", not ny(mark) and abs(w - 660) < 1, w)
+    await al.newyear_tick(BOT, at(2, 2027, 1, 1, 0, 1))
+    await al.newyear_tick(BOT, at(2, 2027, 1, 1, 15, 0))
+    chk("владельцу — в 00:01 по Калининграду и один раз; админа второй раз не поздравляем",
+        [m.chat_id for m in ny(mark)] == [111], [m.chat_id for m in ny(mark)])
+    ststore.save(al.USER_TZ, {})
+    ststore.save(al.NEWYEAR_STATE, {})
+    mark = len(SESSION.sent)
+    await al.newyear_tick(BOT, at(3, 2027, 12, 31, 23, 59))
+    await al.newyear_tick(BOT, at(3, 2028, 1, 1, 0, 1))
+    chk("панель не открывали — по Москве: в 00:01 MSK обоим, год — наступивший",
+        sorted(m.chat_id for m in ny(mark)) == [111, 333] and all("2028" in m.text for m in ny(mark)), ny(mark))
+    ststore.save(al.NEWYEAR_STATE, {})
+    mark = len(SESSION.sent)
+    await al.newyear_tick(BOT, at(3, 2028, 1, 2, 9, 0))
+    chk("бот был выключен всё 1 января — 2-го уже не поздравляем", not ny(mark))
+    await press("ntf:t:newyear")
+    await al.newyear_tick(BOT, at(3, 2029, 1, 1, 0, 5))
+    chk("выключено в «Уведомлениях» — без поздравления", not al.enabled("newyear") and not ny(mark), al.config())
+    al.set_enabled("newyear", True)
+    ststore.save(al.NEWYEAR_STATE, {})
     admins.remove(333, removed_by=111)
 
     print("Автобэкап")
@@ -1823,6 +1876,15 @@ async def run():
             async with http.post(base + path, json=data, headers={"Authorization": "tma " + init_data(uid, extra=extra)}) as r:
                 return r.status, await r.json(content_type=None)
 
+        from awgbot import alerts as alz
+        from awgbot import store as tzstore
+        tzstore.save(alz.USER_TZ, {})
+        st, body = await api_("/api/me", {"tz": "Asia/Yekaterinburg"})
+        st2, _ = await api_("/api/me", {"tz": "No/Such_Zone"})
+        st3, _ = await post("/api/me", init_data(111))
+        chk("панель: /api/me запоминает часовой пояс браузера (поздравление в 00:01); чужой пояс и пустое тело — не мешают",
+            st == st2 == st3 == 200 and tzstore.load(alz.USER_TZ) == {"111": "Asia/Yekaterinburg"}, [st, st2, st3, tzstore.load(alz.USER_TZ)])
+        tzstore.save(alz.USER_TZ, {})
         async with http.get(base + "/app.js") as r:
             chk("скрипт панели отдаётся", r.status == 200 and "runJob" in await r.text(), r.status)
         async with http.get(base + "/icons.js") as r:

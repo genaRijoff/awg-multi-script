@@ -100,6 +100,17 @@ async def _body(request: web.Request) -> dict:
     return body
 
 
+async def remember_tz(request: web.Request, uid: int) -> None:
+    """/api/me несёт часовой пояс браузера ({"tz": "Europe/Moscow"}) — для
+    поздравления с Новым годом в 00:01 по времени человека. Тело не обязательно."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return
+    if isinstance(body, dict):
+        alerts.remember_tz(uid, body.get("tz"))
+
+
 def _name(body: dict, key: str = "name") -> str:
     name = str(body.get(key) or "")
     if not NAME_RE.match(name):

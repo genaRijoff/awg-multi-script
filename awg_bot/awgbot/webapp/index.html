@@ -1033,6 +1033,41 @@
   .ksum b { display: block; font: 600 12.5px/1.35 var(--mono); margin-top: 3px; overflow-wrap: anywhere; }
   .kch-b { margin: 0 4px; }
   .kch-b .chart.line svg { height: 120px; }
+  /* ── Новый год (29.12–8.01 по дате устройства, nyApply в app.js): гирлянда под
+     шапкой, снег на карточках, приветствие на «Обзоре»; в новогоднюю ночь — снегопад ── */
+  .ny-garland { position: absolute; left: 0; right: 0; bottom: -13px; height: 18px; padding-left: 9px; display: flex; gap: 18px;
+    overflow: hidden; pointer-events: none; z-index: 1;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='25' height='10' viewBox='0 0 25 10'%3E%3Cpath d='M0 1.5Q12.5 11 25 1.5' fill='none' stroke='%238b95a8' stroke-opacity='.6' stroke-width='1.2'/%3E%3C/svg%3E") 0 0 / 25px 10px repeat-x; }
+  .ny-garland i { flex: none; margin-top: 6px; width: 7px; height: 10px; border-radius: 45% 45% 50% 50%;
+    animation: ny-tw 1.6s ease-in-out infinite alternate; }
+  .ny-garland i:nth-child(4n+1) { background: #ff5a5f; box-shadow: 0 0 9px 2px rgba(255, 90, 95, .7); }
+  .ny-garland i:nth-child(4n+2) { background: #ffd24d; box-shadow: 0 0 9px 2px rgba(255, 210, 77, .7); animation-delay: .4s; }
+  .ny-garland i:nth-child(4n+3) { background: #2fe8a0; box-shadow: 0 0 9px 2px rgba(47, 232, 160, .7); animation-delay: .8s; }
+  .ny-garland i:nth-child(4n+4) { background: #6aa8ff; box-shadow: 0 0 9px 2px rgba(106, 168, 255, .7); animation-delay: 1.2s; }
+  [data-theme="light"] .ny-garland i { box-shadow: 0 0 5px 1px rgba(0, 0, 0, .18); animation-name: ny-tw-l; }
+  @keyframes ny-tw { from { opacity: .35; } to { opacity: 1; } }
+  @keyframes ny-tw-l { from { opacity: .6; } to { opacity: 1; } }
+  .ny-on #app > .card, .ny-on #app > .kpis, .ny-on #app > .sgrid, .ny-on #app > .ecard, .ny-on #app > .ny-card, .ny-on #app .box {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='14' viewBox='0 0 64 14'%3E%3Cpath d='M0 1H64V6Q60 12 55 7Q50 3 45 8Q41 14 36 8Q31 4 26 7Q20 13 15 7Q11 3 7 7Q3 11 0 7Z' fill='%23000' fill-opacity='.35'/%3E%3Cpath d='M0 0H64V5Q60 11 55 6Q50 2 45 7Q41 13 36 7Q31 3 26 6Q20 12 15 6Q11 2 7 6Q3 10 0 6Z' fill='%23eef4ff'/%3E%3C/svg%3E"); background-repeat: repeat-x; background-size: 64px 14px; background-position: 0 0; }
+  [data-theme="light"].ny-on #app > .card, [data-theme="light"].ny-on #app > .kpis, [data-theme="light"].ny-on #app > .sgrid,
+  [data-theme="light"].ny-on #app > .ecard, [data-theme="light"].ny-on #app > .ny-card, [data-theme="light"].ny-on #app .box {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='14' viewBox='0 0 64 14'%3E%3Cpath d='M0 1H64V6Q60 12 55 7Q50 3 45 8Q41 14 36 8Q31 4 26 7Q20 13 15 7Q11 3 7 7Q3 11 0 7Z' fill='%2341557d' fill-opacity='.45'/%3E%3Cpath d='M0 0H64V5Q60 11 55 6Q50 2 45 7Q41 13 36 7Q31 3 26 6Q20 12 15 6Q11 2 7 6Q3 10 0 6Z' fill='%23e2ebf8'/%3E%3C/svg%3E"); }
+  .ny-card { display: flex; align-items: center; gap: 14px; padding: 18px 16px 14px; margin-bottom: 12px; border: 1px solid var(--line2);
+    border-radius: var(--rb); background-color: var(--panel); }
+  .ny-on #app > .ny-card { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='14' viewBox='0 0 64 14'%3E%3Cpath d='M0 1H64V6Q60 12 55 7Q50 3 45 8Q41 14 36 8Q31 4 26 7Q20 13 15 7Q11 3 7 7Q3 11 0 7Z' fill='%23000' fill-opacity='.35'/%3E%3Cpath d='M0 0H64V5Q60 11 55 6Q50 2 45 7Q41 13 36 7Q31 3 26 6Q20 12 15 6Q11 2 7 6Q3 10 0 6Z' fill='%23eef4ff'/%3E%3C/svg%3E"), linear-gradient(120deg, color-mix(in srgb, #ff4d5e 14%, var(--panel)),
+      color-mix(in srgb, #ffcc4d 10%, var(--panel)) 55%, color-mix(in srgb, var(--acc) 14%, var(--panel)));
+    background-repeat: repeat-x, no-repeat; background-size: 64px 14px, auto; }
+  [data-theme="light"].ny-on #app > .ny-card { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='14' viewBox='0 0 64 14'%3E%3Cpath d='M0 1H64V6Q60 12 55 7Q50 3 45 8Q41 14 36 8Q31 4 26 7Q20 13 15 7Q11 3 7 7Q3 11 0 7Z' fill='%2341557d' fill-opacity='.45'/%3E%3Cpath d='M0 0H64V5Q60 11 55 6Q50 2 45 7Q41 13 36 7Q31 3 26 6Q20 12 15 6Q11 2 7 6Q3 10 0 6Z' fill='%23e2ebf8'/%3E%3C/svg%3E"), linear-gradient(120deg, color-mix(in srgb, #ff4d5e 10%, var(--panel)),
+      color-mix(in srgb, #ffcc4d 10%, var(--panel)) 55%, color-mix(in srgb, var(--acc) 10%, var(--panel))); }
+  .ny-card .ny-ico { font-size: 30px; line-height: 1; flex: none; }
+  .ny-card b { display: block; font-size: 16px; }
+  .ny-card span { display: block; font-size: 13px; color: var(--muted); margin-top: 2px; }
+  #ny-snow { position: fixed; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; z-index: 9; overflow: hidden; }
+  #ny-snow i { position: absolute; top: -10px; border-radius: 50%; background: #fff; animation: ny-fall linear infinite; }
+  [data-theme="light"] #ny-snow i { background: #9fb8dc; }
+  @keyframes ny-fall { 25% { transform: translate(9px, 27vh); } 50% { transform: translate(-7px, 54vh); }
+    75% { transform: translate(8px, 80vh); } 100% { transform: translate(0, 106vh); } }
+  @media (prefers-reduced-motion: reduce) { #ny-snow { display: none; } .ny-garland i { animation: none; } }
 </style>
 </head>
 <body>

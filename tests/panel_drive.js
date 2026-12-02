@@ -2087,15 +2087,16 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     await nav("/bot", "text=Уведомления");
     await page.click("text=Уведомления");
     await page.waitForSelector("h1:has-text('Уведомления')");
-    if (await page.locator(".switch.on").count() !== 10) throw new Error("ждали 10 включённых уведомлений");
+    if (await page.locator(".switch.on").count() !== 11) throw new Error("ждали 11 включённых уведомлений");
     await page.waitForSelector(".card.item:has-text('Xray: через выход трафик не идёт и снова работает')");
     await page.waitForSelector(".card.item:has-text('Exit-нода не отвечает и снова работает')");
     await page.waitForSelector(".card.item:has-text('WARP упал или не отвечает и снова работает')");
     await page.waitForSelector(".card.item:has-text('Пятница: поддержать проект') >> text=только владельцу");
+    await page.waitForSelector(".card.item:has-text('1 января в 00:01: поздравление с Новым годом') >> text=по их времени");
     await page.click(".card.item >> text=Диск заполнен");
-    await page.waitForFunction(() => document.querySelectorAll(".switch.on").length === 9);
+    await page.waitForFunction(() => document.querySelectorAll(".switch.on").length === 10);
     await nav("/bot/alerts", ".switch");
-    if (await page.locator(".switch.on").count() !== 9) throw new Error("выключенное уведомление не сохранилось");
+    if (await page.locator(".switch.on").count() !== 10) throw new Error("выключенное уведомление не сохранилось");
     await shot("52a-alerts");
   });
   await step("меню бота в чат", async () => {
@@ -2313,6 +2314,103 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
       if (bad.length) throw new Error(bad.join("; "));
     });
   }
+
+  // Новый год — по дате устройства (часы и пояс браузера подменены: Новосибирск, UTC+7 — даты
+  // у края суток не совпадают с UTC сервера): 29.12–8.01 гирлянда, снег
+  // на карточках и приветствие; снегопад — только 31 декабря и 1 января
+  await step("Новый год: гирлянда и сугробы 29.12–8.01, снегопад в новогоднюю ночь, приветствие; /api/me несёт часовой пояс", async () => {
+    const bad = [];
+    for (const [when, want] of [
+      [new Date("2026-12-28T23:50:00+07:00"), { on: false }],
+      [new Date("2026-12-29T00:10:00+07:00"), { on: true, snow: false, text: "С наступающим 2027!" }],
+      [new Date("2026-12-31T23:50:00+07:00"), { on: true, snow: true, text: "С наступающим 2027!" }],
+      [new Date("2027-01-01T00:30:00+07:00"), { on: true, snow: true, text: "С Новым 2027 годом!" }],
+      [new Date("2027-01-08T23:50:00+07:00"), { on: true, snow: false, text: "С Новым 2027 годом!" }],
+      [new Date("2027-01-09T00:05:00+07:00"), { on: false }]]) {
+      const c = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 }, timezoneId: "Asia/Novosibirsk" });
+      await c.clock.setFixedTime(when);
+      await c.route(/telegram\.org/, (r) => r.abort());
+      await c.addInitScript(({ initData, theme }) => {
+        const noop = () => {};
+        window.Telegram = { WebApp: { initData, colorScheme: theme, ready: noop, expand: noop, onEvent: noop, close: noop,
+          BackButton: { show: noop, hide: noop, onClick: noop }, HapticFeedback: { notificationOccurred: noop },
+          showConfirm: (t, cb) => cb(false), showAlert: noop } };
+        try { localStorage.setItem("awg-look", JSON.stringify({ skin: "toolza" })); } catch (_) { /* как есть */ }
+      }, { initData, theme });
+      const p = await c.newPage();
+      const me = [];
+      p.on("request", (r) => { if (r.url().endsWith("/api/me")) me.push(r.postData() || ""); });
+      p.on("pageerror", (e) => bad.push(`${when.toDateString()}: ${e}`));
+      await p.goto(base + "#/", { waitUntil: "domcontentloaded" });
+      await p.waitForSelector(".head h1");
+      await p.waitForTimeout(300);
+      const got = await p.evaluate(() => {
+        const card = document.querySelector("#app > .ny-card");
+        const kp = document.querySelector("#app > .kpis");
+        return { on: document.documentElement.classList.contains("ny-on"),
+          garland: document.querySelectorAll(".top .ny-garland i").length, snow: !!document.getElementById("ny-snow"),
+          text: card ? card.textContent : "", cap: kp ? getComputedStyle(kp).backgroundImage : "" };
+      });
+      const tag = when.toLocaleString("ru-RU", { timeZone: "Asia/Novosibirsk" });
+      if (got.on !== want.on || (got.garland > 0) !== want.on) bad.push(`${tag}: оформление ${JSON.stringify(got)}`);
+      if (want.on && got.snow !== want.snow) bad.push(`${tag}: снегопад ${got.snow}, ждали ${want.snow}`);
+      if (want.on ? !got.text.includes(want.text) || !got.text.includes("Спасибо, что ты с Тулзой") : got.text) bad.push(`${tag}: приветствие «${got.text}»`);
+      if (want.on !== /svg/.test(got.cap)) bad.push(`${tag}: снег на карточках ${got.cap.slice(0, 40)}`);
+      if (!me.some((b) => b.includes('"tz":"Asia/Novosibirsk"'))) bad.push(`${tag}: /api/me без часового пояса: ${me.join(" | ")}`);
+      // Снегопад не мешает нажатиям: «Проверить» нажимается сквозь снег
+      if (want.snow) {
+        await p.click("button:has-text('Проверить')");
+        await p.waitForURL(/#\/diag$/).catch(() => bad.push(`${tag}: сквозь снег кнопка не нажалась`));
+        await p.evaluate(() => { location.hash = "/server"; });
+        await p.waitForSelector("text=Endpoint");
+        if (!await p.evaluate(() => document.querySelectorAll(".top .ny-garland").length === 1 && !!document.getElementById("ny-snow")
+          && document.querySelectorAll("#ny-snow").length === 1)) bad.push(`${tag}: при переходе гирлянда или снег задвоились`);
+      }
+      await c.close();
+    }
+    // Тумблер в «Теме»: 30 декабря выключил — украшений нет и после перезагрузки; 2 декабря
+    // включил заранее — украшения уже сейчас; выбор — до 9 января, потом снова само
+    const tgl = async (when, want) => {
+      const c = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
+      await c.clock.setFixedTime(when);
+      await c.route(/telegram\.org/, (r) => r.abort());
+      await c.addInitScript(({ initData, theme }) => {
+        const noop = () => {};
+        window.Telegram = { WebApp: { initData, colorScheme: theme, ready: noop, expand: noop, onEvent: noop, close: noop,
+          BackButton: { show: noop, hide: noop, onClick: noop }, HapticFeedback: { notificationOccurred: noop },
+          showConfirm: (t, cb) => cb(false), showAlert: noop } };
+        try { if (!localStorage.getItem("awg-look")) localStorage.setItem("awg-look", JSON.stringify({ skin: "toolza" })); } catch (_) { /* как есть */ }
+      }, { initData, theme });
+      const p = await c.newPage();
+      p.on("pageerror", (e) => bad.push(`тумблер: ${e}`));
+      await p.goto(base + "#/", { waitUntil: "domcontentloaded" });
+      await p.waitForSelector(".head h1");
+      const state = () => p.evaluate(() => ({ on: document.documentElement.classList.contains("ny-on"),
+        garland: !!document.querySelector(".top .ny-garland"), card: !!document.querySelector("#app > .ny-card") }));
+      const s0 = await state();
+      await p.click(".top button[aria-label='Тема']");
+      await p.waitForSelector(".drawer.on .tg[aria-label='Новогоднее настроение']");
+      const sw0 = await p.getAttribute(".drawer.on .tg[aria-label='Новогоднее настроение']", "aria-checked");
+      await p.click(".drawer.on .tg[aria-label='Новогоднее настроение']");
+      await p.waitForSelector(`.drawer.on .tg[aria-label='Новогоднее настроение'][aria-checked=${want}]`);
+      // «Обзор» перерисовывается с запросами к серверу — приветствие появится (или уйдёт) следом
+      await p.waitForFunction((w) => document.documentElement.classList.contains("ny-on") === w
+        && !!document.querySelector("#app > .ny-card") === w, want, { timeout: 10000 }).catch(() => {});
+      const s1 = await state();
+      await p.reload({ waitUntil: "domcontentloaded" }); await p.waitForSelector(".head h1"); await p.waitForTimeout(300);
+      const s2 = await state();
+      const until = await p.evaluate(() => (JSON.parse(localStorage.getItem("awg-look") || "{}").ny || {}).until);
+      await c.close();
+      return { s0, sw0, s1, s2, until };
+    };
+    const off = await tgl(new Date("2026-12-30T12:00:00"), false);
+    if (!off.s0.on || off.sw0 !== "true" || off.s1.on || off.s1.garland || off.s1.card || off.s2.on || off.s2.card
+      || off.until !== new Date(2027, 0, 9).getTime()) bad.push("тумблер выкл 30.12: " + JSON.stringify(off));
+    const on = await tgl(new Date("2026-12-02T12:00:00"), true);
+    if (on.s0.on || on.sw0 !== "false" || !on.s1.on || !on.s1.garland || !on.s1.card || !on.s2.on || !on.s2.card)
+      bad.push("тумблер вкл 2.12: " + JSON.stringify(on));
+    if (bad.length) throw new Error(bad.join("; "));
+  });
 
   const log = await page.evaluate(() => window.__log);
   say("ALERTS", JSON.stringify(log.filter((l) => l.startsWith("alert:"))));

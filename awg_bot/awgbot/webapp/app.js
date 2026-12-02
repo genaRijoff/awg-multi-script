@@ -81,6 +81,8 @@ const S = { me: null, version: "", channel: "", update: "", status: null, client
 // Ждём чуть дольше сервера: по умолчанию он ждёт awg2 до 180 с, отправка в чат — до 300 с
 const postWait = (path, body) => (path === "/api/call" ? ((+body.timeout || 120) + 15) * 1000
   : path === "/api/client/del" ? 615e3 : path === "/api/send" ? 315e3 : 195e3);
+// Часовой пояс браузера — с каждым /api/me: бот поздравит с Новым годом в 00:01 по времени человека
+const ME_BODY = (() => { try { return { tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "" }; } catch (_) { return {}; } })();
 async function post(path, body = {}, bg = false, ms = 0) {
   const headers = WEB ? { "Content-Type": "application/json" }
     : { "Content-Type": "application/json", Authorization: "tma " + (tg ? tg.initData : "") };
@@ -370,7 +372,9 @@ const setPref = (k, v) => { try { localStorage.setItem("awg-" + k, v); } catch (
 // Хранится в этом браузере; «Авто» — как тема Telegram (в Mini App) или системы
 // skin — стиль: «Классика» (toolza, по умолчанию: нижняя панель разделов) или «Карточки»
 // (cards: шрифт Plex, меню в шапке, клиенты карточками). Экран туннелей — общий для обоих
-const LOOK_DEF = { mode: "auto", hue: null, sat: 80, bgHue: null, tint: 22, rb: 16, zoom: 100, grid: false, tab: "logo", skin: "toolza" };
+// ny — тумблер «Новогоднее настроение»: null — само (29.12–8.01), { on, until } — выбор до конца ближайшего сезона
+const LOOK_DEF = { mode: "auto", hue: null, sat: 80, bgHue: null, tint: 22, rb: 16, zoom: 100, grid: false, tab: "logo", skin: "toolza",
+  ny: null };
 const SKIN_RB = { cards: 20, toolza: 16 };
 const ZOOM_MIN = 75, ZOOM_MAX = 130;
 function loadLook() {
@@ -383,6 +387,7 @@ function loadLook() {
   if (!["auto", "dark", "light"].includes(L.mode)) L.mode = "auto";
   if (!["logo", "flag"].includes(L.tab)) L.tab = "logo";
   if (!SKIN_RB[L.skin]) L.skin = LOOK_DEF.skin;
+  if (!L.ny || typeof L.ny !== "object" || !(+L.ny.until > Date.now())) L.ny = null;
   // Скругление не выбирали (или осталось прежним по умолчанию) — своё у стиля
   if (v.rb == null || (v.skin == null && v.rb === SKIN_RB.toolza)) L.rb = SKIN_RB[L.skin];
   return L;
@@ -545,6 +550,11 @@ function lookPanel() {
         h("div", {}, h("div", { class: "eyebrow" }, "режим"), h("div", { class: "even3" },
           [["dark", "Тёмная"], ["light", "Светлая"], ["auto", WEB ? "Системная" : "Как Telegram"]].map(([k, t]) =>
             h("button", { class: "chip" + (LOOK.mode === k ? " on" : ""), onclick: () => { LOOK.mode = k; applyLook(true); drawTop(); draw(); } }, t)))),
+        h("div", { class: "tg", role: "switch", "aria-checked": String(nyOn()), "aria-label": "Новогоднее настроение", "data-name": "newyear",
+          onclick: () => { LOOK.ny = { on: !nyOn(), until: nyEnd() }; applyLook(true); drawTop(); draw(); if (curPath() === "/") render(); } },
+        h("div", {}, h("b", {}, "🎄 Новогоднее настроение"),
+          h("span", {}, "гирлянда, снег на карточках, в новогоднюю ночь — снегопад; само — с 29 декабря по 8 января")),
+        h("i", { class: "switch" + (nyOn() ? " on" : "") })),
         h("div", {}, h("div", { class: "eyebrow" }, "акцент · кнопки, меню, переключатели"), sw),
         slider("hue", "Оттенок акцента", 0, 360, LOOK.hue != null ? LOOK.hue : 156, "°", "hue"),
         slider("sat", "Насыщенность", 20, 100, LOOK.sat, "%"),
@@ -913,6 +923,45 @@ function serverInfo(anchor) {
   }
 }
 
+// ── Новый год ─────────────────────────────────────────────
+// По дате на устройстве: 29 декабря – 8 января гирлянда под шапкой, снег на
+// карточках и приветствие на «Обзоре»; в новогоднюю ночь (31 декабря и
+// 1 января) — ещё и снегопад. Без анимаций в системе — без снегопада и мигания.
+// Тумблер в «Теме» действует до конца ближайшего сезона (до 9 января), потом — снова само:
+// выключил — без украшений в эти праздники; включил заранее — украшения уже сейчас.
+const nyAfter = (d) => d.getMonth() === 0 && d.getDate() <= 8;
+const nyAuto = (d) => (d.getMonth() === 11 && d.getDate() >= 29) || nyAfter(d);
+const nyEnd = (d = new Date()) => new Date(nyAfter(d) ? d.getFullYear() : d.getFullYear() + 1, 0, 9).getTime();
+const nyOn = (d = new Date()) => (LOOK.ny && LOOK.ny.until > d.getTime() ? !!LOOK.ny.on : nyAuto(d));
+function nySeason(d = new Date()) {
+  if (!nyOn(d)) return null;
+  const after = nyAfter(d);
+  return { year: after ? d.getFullYear() : d.getFullYear() + 1, before: !after,
+    snow: (d.getMonth() === 11 && d.getDate() === 31) || (d.getMonth() === 0 && d.getDate() === 1) };
+}
+
+function nyApply() {
+  const ny = nySeason();
+  document.documentElement.classList.toggle("ny-on", !!ny);
+  if (ny) topEl.append(h("div", { class: "ny-garland", "aria-hidden": "true" }, Array.from({ length: 80 }, () => h("i"))));
+  let snow = document.getElementById("ny-snow");
+  if (ny && ny.snow && !snow) {
+    snow = h("div", { id: "ny-snow", "aria-hidden": "true" });
+    for (let i = 0; i < 36; i++) {
+      const sz = 3 + Math.random() * 4.5, dur = 9 + Math.random() * 9;
+      snow.append(h("i", { style: `left:${(Math.random() * 100).toFixed(1)}%;width:${sz.toFixed(1)}px;height:${sz.toFixed(1)}px;`
+        + `opacity:${(0.45 + Math.random() * 0.5).toFixed(2)};animation-duration:${dur.toFixed(1)}s;animation-delay:-${(Math.random() * dur).toFixed(1)}s` }));
+    }
+    document.body.append(snow);
+  } else if (!(ny && ny.snow) && snow) snow.remove();
+}
+
+const nyCard = () => {
+  const ny = nySeason();
+  return ny ? h("div", { class: "ny-card", "data-name": "newyear" }, h("div", { class: "ny-ico" }, ny.before ? "🎄" : "🎆"),
+    h("div", {}, h("b", {}, ny.before ? `С наступающим ${ny.year}!` : `С Новым ${ny.year} годом!`), h("span", {}, "Спасибо, что ты с Тулзой"))) : null;
+};
+
 function drawTop() {
   const app = inApp();
   document.body.classList.toggle("rail-on", railOn());
@@ -952,6 +1001,7 @@ function drawTop() {
     app && WEB ? h("button", { class: "me", title: S.me.name || "Аккаунт", "aria-label": "Аккаунт", onclick: accountMenu },
       String(S.me.name || "A").slice(0, 1).toUpperCase()) : null,
     app ? null : supportButton()].filter(Boolean));
+  nyApply();
   drawNav();
   // Флаг в шапке — новый: окно, открытое по флагу, вернёт фокус ему, а не в пустоту
   const nf = topEl.querySelector(".cflag");
@@ -2164,7 +2214,7 @@ route(/^\/$/, async (ctx) => {
   let clErr = redraw ? redraw.clErr : null;
   const ex = redraw ? redraw.ex : homeExtraLoad();
   const [me, d, cl] = redraw ? redraw.main
-    : await Promise.all([post("/api/me"), post("/api/status"), post("/api/clients").catch((e) => { clErr = e; return null; })]);
+    : await Promise.all([post("/api/me", ME_BODY), post("/api/status"), post("/api/clients").catch((e) => { clErr = e; return null; })]);
   const extra = ex.v || await Promise.race([ex.p, new Promise((ok) => setTimeout(() => ok(null), HOME_EXTRA_WAIT))]);
   if (!extra) ex.p.then(() => { if (ctx.live() && curPath() === "/") { homeRedraw = { ex, main: [me, d, cl], clErr }; render(); } });
   const [traffic, evlog, wob] = extra || [null, null, null];
@@ -2290,6 +2340,7 @@ route(/^\/$/, async (ctx) => {
   ctx.put(
     head(eyebrow, !s.up ? "awg0 не поднят" : alerts.length ? "Нужно внимание" : "Всё работает", sub, [
       btn("🩺 Проверить", () => go("/diag")), btn("➕ Новый клиент", () => go("/add"), "btn-primary")]),
+    nyCard(),
     alertCard(alerts),
     clErr ? clFail() : null,
     h("div", { class: "kpis" },
@@ -5046,7 +5097,7 @@ function autoBackupCard(a, redraw) {
 route(/^\/backup$/, async (ctx) => {
   // S.me — после главной; открыли «Бэкапы» сразу — спросить, владелец ли
   const [rowsAll, alertsInfo, key, me] = await Promise.all([call("backup", "list"), post("/api/alerts").catch(() => null),
-    call("backup", "key", "status").catch(() => null), S.me || post("/api/me").catch(() => null)]);
+    call("backup", "key", "status").catch(() => null), S.me || post("/api/me", ME_BODY).catch(() => null)]);
   const rows = (rowsAll || []).slice(0, 30);
   const autoBox = h("div");
   const drawAuto = (a) => a && autoBox.replaceChildren(autoBackupCard(a, drawAuto));
@@ -5196,7 +5247,7 @@ const setVersion = (v) => {
 const setUpdate = (v) => { v = v || ""; if (v !== (S.update || "")) { S.update = v; drawTop(); } };
 
 route(/^\/update$/, async (ctx) => {
-  const [d, me] = await Promise.all([call("update", "status"), post("/api/me")]);
+  const [d, me] = await Promise.all([call("update", "status"), post("/api/me", ME_BODY)]);
   const beta = d.channel === "beta";
   setVersion(d.version);
   // Итог проверки меняет на месте только «Доступна» и кнопку обновления —
@@ -5570,7 +5621,7 @@ async function botRestarting(started, what, running = true) {
   while (!back && Date.now() < until) {
     await new Promise((ok) => setTimeout(ok, WEB ? 3000 : 2000));
     try {
-      back = WEB ? !!((await call("bot", "status")) || {}).active : (await post("/api/me")).started !== started;
+      back = WEB ? !!((await call("bot", "status")) || {}).active : (await post("/api/me", ME_BODY)).started !== started;
     } catch (_) { /* ещё не поднялся */ }
   }
   toast(back ? "✅ Бот снова на связи" : "Бот не ответил за 2 минуты — открой панель заново", 4000);
@@ -5591,7 +5642,7 @@ route(/^\/bot$/, async (ctx) => {
       hint("Бот — те же разделы кнопками в Telegram, уведомления о сервере и автобэкапы в чат. "
         + "Поставить: sudo awg2 → Telegram-бот → Установить."));
   }
-  const [d, me] = await Promise.all([post("/api/bot/info"), post("/api/me")]);
+  const [d, me] = await Promise.all([post("/api/bot/info"), post("/api/me", ME_BODY)]);
   const w = d.webapp || {}, ic = d.icons || {};
   ctx.put(title("Бот"),
     ecard({ state: d.active === false ? "bad" : "on", name: "Telegram-бот", attrs: { "data-name": "bot" },
@@ -5636,6 +5687,7 @@ const ALERT_HINTS = {
   cert: "сертификат панели скоро истечёт — продление не сработало",
   disk: "место на диске почти кончилось",
   support: "по пятницам, раз в неделю — ссылка, чтобы поддержать проект; только владельцу",
+  newyear: "владельцам и админам, по их времени — пояс из Mini App или веб-панели (не открывали — Москва)",
 };
 route(/^\/bot\/alerts$/, async (ctx) => {
   const a = await post("/api/alerts");
@@ -5649,7 +5701,7 @@ route(/^\/bot\/alerts$/, async (ctx) => {
 });
 
 route(/^\/bot\/proxy$/, async (ctx) => {
-  const [d, me] = await Promise.all([post("/api/bot/info"), post("/api/me")]);
+  const [d, me] = await Promise.all([post("/api/bot/info"), post("/api/me", ME_BODY)]);
   const url = h("input", { placeholder: "socks5://логин:пароль@1.2.3.4:1080", autocapitalize: "off", autocomplete: "off" });
   const cands = h("div");
   // Проверка не прошла — спросить, сохранить ли всё равно
@@ -5938,7 +5990,7 @@ function refreshStatus() {
 }
 
 async function webStart() {
-  try { S.me = await post("/api/me"); } catch (e) {
+  try { S.me = await post("/api/me", ME_BODY); } catch (e) {
     if (!e.login) showLogin(e.message);       // сбой сети/API не должен оставлять вечную «Загрузку…»
     return;                                   // 401 — экран входа уже показан в post()
   }
