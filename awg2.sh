@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.71"
+VERSION="v1.2.72"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -451,6 +451,7 @@ XRAY_TABLE=201
 EXITS_TABLE=202
 EXITS_TABLE_BASE=210
 EXITS_TABLE_MAX=249
+RT_LOCAL_PRIO=80        # «к клиентам VPN — по main»: раньше РФ-правил (85, 90) и таблиц туннелей
 
 WARP_IF="warp0"
 WARP_DIR="/etc/wgcf"
@@ -5660,9 +5661,9 @@ tunnel_peers_forget() {
 # Функции ниже работают и в служебных скриптах (emit_script), поэтому
 # опираются только на константы и базовые помощники.
 RT_FUNCS=(valid_ip valid_cidr conf_iface_get server_net ipt_add ipt_ins ipt_del
-          ipt_del_grep ipt_del_tagged rp_filter_loose rt_fw_up rt_fw_down rt_up rt_down
+          ipt_del_grep ipt_del_tagged rp_filter_loose rt_local_rule rt_fw_up rt_fw_down rt_up rt_down
           rt_rules_clear rt_rules_file rt_fail_name rt_fail_mode rt_fail_route rt_tunnel_on rt_table_live rt_release_held
-          SERVER_CONF AWG_IF WGOBF_IF WGOBF_STATE TUNFAIL_CONF TUNFAIL_LOG WARP_STATE XRAY_STATE
+          RT_LOCAL_PRIO SERVER_CONF AWG_IF WGOBF_IF WGOBF_STATE TUNFAIL_CONF TUNFAIL_LOG WARP_STATE XRAY_STATE
           EXITS_STATE T2S_UNIT T2S_TABLE WARP_TABLE XRAY_TABLE EXITS_TABLE EXITS_TABLE_BASE EXITS_TABLE_MAX)
 
 # ── Если туннель упал ─────────────────────────────────────
@@ -5743,6 +5744,21 @@ rt_rules_file() {  # файл таблица
   return 0
 }
 
+# Трафик к самим клиентам VPN (подсети awg0 и wgobf0) — по main, мимо таблиц
+# туннелей: иначе клиент в туннеле не достучится до соседа, а ответ соседу
+# уйдёт в туннель. suppress_prefixlength 0 — маршрут по умолчанию из main не
+# берётся: нет интерфейса клиентов — пакет идёт дальше по правилам, как раньше.
+rt_local_rule() {  # подсеть...
+  local net rules
+  rules=$(ip rule show 2>/dev/null)
+  for net in "$@"; do
+    valid_cidr "$net" || continue
+    [[ "$rules" == *"to $net lookup main suppress_prefixlength 0"* ]] && continue
+    ip rule add to "$net" lookup main suppress_prefixlength 0 priority "$RT_LOCAL_PRIO" || true
+  done
+  return 0
+}
+
 # NAT и FORWARD между awg0 и туннелем. Правила помечены «awg2-tun-<dev>».
 rt_fw_up() {  # устройство [nonat]
   local dev="$1" net wnet tag="awg2-tun-$1"
@@ -5750,6 +5766,7 @@ rt_fw_up() {  # устройство [nonat]
   # Подсеть WG + обфускатора: его MASQUERADE («всё, что не в wgobf0») стоит в конце
   wnet=$(sed -n 's/^NET=//p' "$WGOBF_STATE" 2>/dev/null | head -1)
   valid_cidr "$wnet" || wnet=""
+  rt_local_rule "$net" "$wnet"
   # nonat — устройство должно видеть адреса клиентов (inbound tun Xray
   # выбирает выход клиента по его адресу); клиентам обфускатора — RETURN до их NAT
   if [[ "${2:-}" == nonat ]]; then
@@ -12871,6 +12888,11 @@ helpers_refresh() {
     [[ -f "$XRAY_STATE" ]] || systemctl reset-failed "$XRAY_ROUTING_UNIT" &>/dev/null
   fi
   wgobf_installed && _wgobf_write_service_files
+  # С v1.2.72 клиенты в туннеле видят соседей: правило «к клиентам — по main»
+  # ставит подъём туннеля, а уже работающему — сразу
+  if grep -qE "lookup [0-9]+\$" <<< "$(ip rule show 2>/dev/null)"; then
+    rt_local_rule "$(server_net 2>/dev/null)" "$(wgobf_get NET 2>/dev/null)"
+  fi
   # Веб-панель: скрипт правила доступа и его запуск в юните — до старта панели
   if web_installed; then _web_fw_emit && web_write_unit; fi
   echo "$stamp" > "$mark"
@@ -23985,5 +24007,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=6e8315eeb90fa4a5
+_BUILD_SUM=01cd034f9b22ad47
 main "$@"
