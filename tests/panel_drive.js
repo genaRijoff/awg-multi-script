@@ -486,6 +486,9 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     await shot("06-add");
     await page.click("text=Создать");
     await page.waitForURL(/#\/client\/carol\/qr/); await page.waitForSelector("img.qr, .card.muted");
+    // Exit-ноды на всех: под QR — маршрут, общий выход отмечен; ссылки на диагностику тут нет
+    await page.waitForSelector("[data-name=route] .rchips button[data-v=shared].on");
+    if (await page.$("[data-name=route] >> text=Куда идёт адрес")) throw new Error("под QR — ссылка «Куда идёт адрес»");
   });
   await step("переименование: «Назад» не ведёт на карточку со старым именем", async () => {
     await nav("/clients", "[data-name=carol]");
@@ -1281,6 +1284,50 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     await nav("/client/alice", ".rcard .rchips button[data-v=shared].on");
     await page.click(".rcard .rchips button[data-v=n1]");
     await page.waitForSelector(".rcard .rchips button[data-v=n1].on");
+    // Теперь «выбранные»: новый клиент идёт напрямую — выход выбирается сразу под QR,
+    // без поиска в списке, и со страницы конфига не уводит
+    // Форма уже открывалась: сначала её снимок («reloading»), потом свежая — пишем в свежую
+    await nav("/add", "#app:not(.reloading) input[placeholder=anna_phone]");
+    await page.fill("#app:not(.reloading) input[placeholder=anna_phone]", "erin");
+    await page.click("text=Создать");
+    await page.waitForURL(/#\/client\/erin\/qr/);
+    await page.waitForSelector("[data-name=route] .rchips button[data-v=off].on");
+    for (const v of ["shared", "n1"]) {
+      if (!await page.$(`[data-name=route] .rchips button[data-v=${v}]`)) throw new Error("под QR нет выхода " + v);
+    }
+    await page.click("[data-name=route] .rchips button[data-v=shared]");
+    await page.waitForSelector("[data-name=route] .rchips button[data-v=shared].on");
+    await page.waitForSelector(".toast >> text=Маршрут erin: Общий выход");
+    if (!/#\/client\/erin\/qr$/.test(page.url()) || !await page.$("img.qr, .card.muted")) throw new Error("выбор маршрута увёл со страницы QR");
+    await shot("36c-qr-route");
+    await nav("/client/erin", ".rcard .rchips button[data-v=shared].on");
+    await nav("/clients", "[data-name=erin]");
+    await page.click(".ctools button:has-text('Выбрать')");
+    await page.click("[data-name=erin] .name");
+    await page.click(".bar >> text=Удалить");
+    await page.waitForSelector(".toast >> text=Удалён: erin");
+    // Выход новых — «сразу на общий выход»: следующий новый клиент уже на нём, без выбора
+    await nav("/tunnels/exits", "[data-name=ex-new]");
+    if (await page.$("[data-name=ex-new] .switch.on")) throw new Error("выход новых по умолчанию не «напрямую»");
+    await page.click("[data-name=ex-new]");
+    await page.waitForSelector(".toast >> text=Новые клиенты — через общий выход");
+    await page.waitForSelector("[data-name=ex-new] .switch.on");
+    // Форма уже открывалась: сначала её снимок («reloading»), потом свежая — пишем в свежую
+    await nav("/add", "#app:not(.reloading) input[placeholder=anna_phone]");
+    await page.fill("#app:not(.reloading) input[placeholder=anna_phone]", "fred");
+    await page.click("text=Создать");
+    await page.waitForURL(/#\/client\/fred\/qr/);
+    await page.waitForSelector("[data-name=route] .rchips button[data-v=shared].on");
+    await nav("/tunnels/exits", "[data-name=ex-new] .switch.on");
+    await page.waitForSelector(".exl .item[data-name=fred] >> text=общий выход");
+    await page.click("[data-name=ex-new]");
+    await page.waitForSelector(".toast >> text=Новые клиенты — напрямую");
+    await nav("/clients", "[data-name=fred]");
+    await page.click(".ctools button:has-text('Выбрать')");
+    await page.click("[data-name=fred] .name");
+    await page.click(".bar >> text=Удалить");
+    await page.waitForSelector(".toast >> text=Удалён: fred");
+    await nav("/client/alice", ".rcard .rchips button[data-v=n1].on");
     await page.click(".rcard .rchips button[data-v=off]");
     await page.waitForSelector(".rcard .rchips button[data-v=off].on");
     await page.click(".rcard .rchips button[data-v=shared]");

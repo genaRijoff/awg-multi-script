@@ -2917,38 +2917,6 @@ route(/^\/client\/([^/]+)$/, async (ctx, name) => {
       haptic(); toast(v === "off" ? "Скорость без ограничения" : `Скорость ${v} Мбит/с`); render();
     });
   }
-  // Маршрут клиента — выбор прямо в карточке: варианты работающего туннеля
-  function routeCard() {
-    const kind = r.kind;
-    const pick = (opts, cur, apply) => h("div", { class: "chips rchips" }, opts.map(([v, l]) => h("button", {
-      class: v === cur ? "on" : null, "data-v": v, title: l, onclick: (ev) => (v === cur ? null : busy(ev.currentTarget, async () => {
-        await apply(v); haptic(); toast(`Маршрут ${name}: ${l}`); render();
-      })) }, l)));
-    let body;
-    if (!kind) body = h("div", { class: "muted small" }, "Туннели выключены — клиент идёт напрямую через сервер. ", linkTo("Туннели →", "/tunnels"));
-    else if (kind === "tun2socks") body = h("div", { class: "muted small" }, "Через tun2socks идут все клиенты — выбирать нечего.");
-    else if (kind === "exits") {
-      body = [pick([["off", "Напрямую"], ["shared", "Общий выход"], ...(r.nodes || []).map((n) => [n, "Нода " + n])], c.exit_choice || "shared",
-        (v) => call("exits", "client", name, v)),
-      r.mode !== "peers" ? hint("Сейчас через exit-ноды идут все клиенты. Выбор переведёт их в режим «выбранные» — остальные останутся на общем выходе.") : null];
-    } else if (kind === "xray" && r.per_client && (r.tags || []).length >= 2) {
-      // Свой выход Xray клиенту; «по умолчанию» — общий выход или балансировщик
-      const main = r.main === "balancer" ? "балансировщик" : r.main;
-      body = pick([["default", "По умолчанию" + (main ? ` (${main})` : "")], ...r.tags.map((t) => ["x:" + t, t]), ["off", "Напрямую"]],
-        c.xray === false ? "off" : c.xray_out ? "x:" + c.xray_out : "default",
-        (v) => {
-          if (v === "off") return call("tunnels", "client", "xray", name, "off");
-          toast("Перенастраиваю Xray…", 4000);
-          return call("xray", "client", name, v === "default" ? "default" : v.slice(2));
-        });
-    } else {
-      const t = kind === "warp" ? "WARP" : "Xray";
-      body = pick([["on", "Через " + t], ["off", "Напрямую"]], c[kind] !== false ? "on" : "off", (v) => call("tunnels", "client", kind, name, v));
-    }
-    return h("div", { class: "card rcard" }, h("div", { class: "eyebrow" }, "маршрут"), body,
-      h("div", { class: "small", style: "margin-top:6px" }, linkTo("🧭 Куда идёт адрес →", `/diag/route/${enc}`)));
-  }
-
   const area = (a, ...el) => h("div", { class: "a-" + a }, el);
   ctx.put(
     ctx.drawer ? null : title(name, statusPill(c)),
@@ -2964,7 +2932,7 @@ route(/^\/client\/([^/]+)$/, async (ctx, name) => {
       c.endpoint ? kv("Адрес клиента", h("span", { class: "mono" }, c.endpoint.replace(/:\d+$/, ""))) : null,
       c.amnezia ? kv("Из Amnezia", (c.amnezia !== name ? `«${c.amnezia}» · ` : "") + "конфиг есть только у клиента")
         : kv("Мимикрия", h("span", { class: "mono" }, !c.mimicry || c.mimicry === "none" ? "без I1-I5" : c.mimicry)),
-      c.note ? kv("Заметка", c.note) : null), routeCard(), entryBox),
+      c.note ? kv("Заметка", c.note) : null), routeCard(c, r, render), entryBox),
     area("traf", h("div", { class: "card" },
       kv("За месяц", fmtBytes(c.month)), kv("Сегодня", fmtBytes(c.today)),
       kv("Лимит", badMeta(c, "limit") ? "метка повреждена — клиент заблокирован, задай лимит заново"
@@ -3013,6 +2981,39 @@ function reissue(btn, name) {
   () => { S.clients = null; replace(`/client/${encodeURIComponent(name)}/qr`); });
 }
 
+// Маршрут клиента: варианты работающего туннеля. В карточке и под QR (done —
+// что сделать после выбора; diag — ссылка «Куда идёт адрес»)
+function routeCard(c, r, done, diag = true) {
+  const kind = r.kind, name = c.name;
+  const pick = (opts, cur, apply) => h("div", { class: "chips rchips" }, opts.map(([v, l]) => h("button", {
+    class: v === cur ? "on" : null, "data-v": v, title: l, onclick: (ev) => (v === cur ? null : busy(ev.currentTarget, async () => {
+      await apply(v); haptic(); toast(`Маршрут ${name}: ${l}`); await done();
+    })) }, l)));
+  let body;
+  if (!kind) body = h("div", { class: "muted small" }, "Туннели выключены — клиент идёт напрямую через сервер. ", linkTo("Туннели →", "/tunnels"));
+  else if (kind === "tun2socks") body = h("div", { class: "muted small" }, "Через tun2socks идут все клиенты — выбирать нечего.");
+  else if (kind === "exits") {
+    body = [pick([["off", "Напрямую"], ["shared", "Общий выход"], ...(r.nodes || []).map((n) => [n, "Нода " + n])], c.exit_choice || "shared",
+      (v) => call("exits", "client", name, v)),
+    r.mode !== "peers" ? hint("Сейчас через exit-ноды идут все клиенты. Выбор переведёт их в режим «выбранные» — остальные останутся на общем выходе.") : null];
+  } else if (kind === "xray" && r.per_client && (r.tags || []).length >= 2) {
+    // Свой выход Xray клиенту; «по умолчанию» — общий выход или балансировщик
+    const main = r.main === "balancer" ? "балансировщик" : r.main;
+    body = pick([["default", "По умолчанию" + (main ? ` (${main})` : "")], ...r.tags.map((t) => ["x:" + t, t]), ["off", "Напрямую"]],
+      c.xray === false ? "off" : c.xray_out ? "x:" + c.xray_out : "default",
+      (v) => {
+        if (v === "off") return call("tunnels", "client", "xray", name, "off");
+        toast("Перенастраиваю Xray…", 4000);
+        return call("xray", "client", name, v === "default" ? "default" : v.slice(2));
+      });
+  } else {
+    const t = kind === "warp" ? "WARP" : "Xray";
+    body = pick([["on", "Через " + t], ["off", "Напрямую"]], c[kind] !== false ? "on" : "off", (v) => call("tunnels", "client", kind, name, v));
+  }
+  return h("div", { class: "card rcard" }, h("div", { class: "eyebrow" }, "маршрут"), body,
+    diag ? h("div", { class: "small", style: "margin-top:6px" }, linkTo("🧭 Куда идёт адрес →", `/diag/route/${encodeURIComponent(name)}`)) : null);
+}
+
 route(/^\/client\/([^/]+)\/qr$/, async (ctx, name) => {
   const c = await loadClients().then(() => byName(name)).catch(() => null);
   if (c && c.amnezia) {
@@ -3024,11 +3025,21 @@ route(/^\/client\/([^/]+)\/qr$/, async (ctx, name) => {
       h("button", { class: "btn-primary btn-block", onclick: (ev) => reissue(ev.currentTarget, name) }, "🔁 Перевыпустить конфиг"));
   }
   const d = await post("/api/client/qr", { name });
+  // Маршрут — тут же, под QR: новый клиент при туннеле «для выбранных» идёт напрямую,
+  // выход выбирается сразу, без поиска в списке. Конфиг от маршрута не зависит — QR тот же
+  const rbox = h("div", { "data-name": "route" });
+  const drawRoute = () => {
+    const cc = byName(name), r = (S.clients && S.clients.route) || {};
+    rbox.replaceChildren(...(cc && r.kind && r.kind !== "tun2socks"
+      ? [routeCard(cc, r, async () => { await loadClients(); if (rbox.isConnected) drawRoute(); }, false)] : []));
+  };
+  if (c) drawRoute();
   ctx.put(
     title("📄 " + name),
     d.png ? h("img", { class: "qr", src: "data:image/png;base64," + d.png, alt: "QR" })
       : h("div", { class: "card muted" }, "Конфиг длинный — в читаемый QR не влезает. Импортируй файлом."),
     h("div", { class: "muted small", style: "text-align:center;margin:6px 0 10px" }, "AmneziaVPN / AmneziaWG → добавить → QR или файл"),
+    rbox,
     confBtns(name),
     copyBtn("Скопировать конфиг", d.text),
     shareBox(name),
@@ -4638,13 +4649,22 @@ route(/^\/tunnels\/exits$/, async (ctx) => {
     }) : [h("div", { class: "empty" }, q ? "Никого не нашлось" : "Клиентов нет")]));
   }
   draw();
+  // Выход новых клиентов в режиме «выбранные»: напрямую (как раньше) или сразу на общий выход —
+  // без поиска каждого нового в списке
+  const exNew = switchRow("Новых клиентов — сразу на общий выход", "выключено — новые идут напрямую, их отмечают в списке",
+    d.new === "shared", async (on) => {
+      await call("exits", "new", on ? "shared" : "off");
+      toast(on ? "Новые клиенты — через общий выход" : "Новые клиенты — напрямую");
+    });
+  exNew.dataset.name = "ex-new";
+  exNew.style.marginTop = "12px";
   const seg = h("div", { class: "seg exmode" }, [["all", "Все клиенты"], ["peers", "Выбранные"]].map(([k, t]) =>
     h("button", { class: mode === k ? "on" : null, onclick: (ev) => (mode === k ? null
       : quick(ev.currentTarget, k === "all" ? "Через ноды — все клиенты" : "Через ноды — выбранные", ["exits", "mode", k])) }, t)));
   ctx.put(title("🚪 Exit-ноды WG"), hint("Клиенты выходят в интернет через другие AWG/WG-серверы."),
     tunnel,
     nodes.length ? [h("h2", {}, "Кого вести через ноды"), seg,
-      mode === "peers" ? [
+      mode === "peers" ? [exNew,
         h("div", { class: "ctools", style: "margin-top:12px" }, h("div", { class: "search" }, icon("search"), search),
           btn("✅ Все", bulk(true)), btn("➖ Никого", bulk(false))),
         h("div", { class: "row", style: "margin:0 4px 8px" }, count), list,

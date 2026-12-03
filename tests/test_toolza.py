@@ -1133,6 +1133,36 @@ api("exits", "client", "bob", "shared")
 api("exits", "mode", "all")
 api("exits", "mode", "peers")
 chk("exits mode peers возвращает прежний выбор", peers() == [ips["bob"]], peers())
+# Выход новых клиентов при «выбранных»: по умолчанию напрямую; «exits new shared» — новый
+# клиент сразу на общем выходе, без поиска в списке
+newbie_ip = lambda: next((c["ip"] for c in api("clients", "list").get("data") or [] if c["name"] == "newbie"), None)
+chk("exits status: выход новых — по умолчанию напрямую", (api("exits", "status").get("data") or {}).get("new") == "off")
+r = api("client", "add", "newbie", "mimicry=none")
+chk("«выбранные», выход новых не задан — новый клиент напрямую", r.get("ok") and newbie_ip() not in peers(), [r, peers()])
+api("client", "del", "newbie")
+r = api("exits", "new", "shared")
+st = open(EX_STATE).read()
+chk("exits new shared — в состоянии и статусе, прочие настройки на месте",
+    r.get("ok") and "new=shared" in st and "mode=peers" in st and "balancer=ecmp" in st
+    and (api("exits", "status").get("data") or {}).get("new") == "shared", [r, st])
+r = api("client", "add", "newbie", "mimicry=none")
+rows = {c["name"]: c.get("exit") for c in api("clients", "list").get("data") or []}
+nb = newbie_ip()
+chk("new shared: новый клиент сразу на общем выходе, остальные как были",
+    r.get("ok") and nb in peers() and rows.get("newbie") == "shared" and ips["bob"] in peers()
+    and rows.get("alice") == "off", [r, peers(), rows])
+api("client", "del", "newbie")
+chk("удалённый клиент уходит из списка exit-нод", nb not in peers(), peers())
+api("exits", "mode", "all")
+before = peers()
+api("client", "add", "newbie", "mimicry=none")
+chk("режим «все»: новый клиент список выбранных не трогает", peers() == before and "new=shared" in open(EX_STATE).read(),
+    [before, peers()])
+api("client", "del", "newbie")
+r = api("exits", "new", "x")
+chk("exits new — только off|shared", r.get("ok") is False and "new=shared" in open(EX_STATE).read(), r)
+r = api("exits", "new", "off")
+chk("exits new off", r.get("ok") and "new=off" in open(EX_STATE).read(), r)
 with open(EX_PEERS, "w") as f:
     f.write(saved[0])
 with open(EX_STATE, "w") as f:
@@ -3971,6 +4001,37 @@ rbash("exits_down quiet")
 chk("exit-ноды выключены руками — отпущены, состояние inactive",
     not any(x["lookup"] in ("202", "210") for x in rt_rules()) and rt_table(202) == [] and rt_table(210) == []
     and open(EXST).read().startswith("inactive"), [rt_rules(), rt_table(202)])
+
+# Выход новых «общий выход»: новый клиент получает правило сразу, без перезапуска маршрутов;
+# живых нод нет и «напрямую» — правила нет ни у кого, и у нового тоже
+rt_reset()
+EXPL = os.path.join(ROOT, "etc/amnezia/amneziawg/exits_peers.list")
+saved_expl = open(EXPL).read() if os.path.exists(EXPL) else None
+open(EXST, "w").write("active\nmode=peers\nbalancer=single\nsingle_exit=\norder=\nnew=shared\n")
+EXUP = 'exits_is_up() { return 0; }; exits_live_nodes() { echo n1; }; '
+rbash(EXUP + "exits_new_client 10.23.45.77; exits_new_client 10.23.45.77")
+r77 = [x for x in rt_rules() if x.get("from") == "10.23.45.77"]
+chk("новый клиент при «общий выход» — сразу правило в таблицу 202, одно, и он в списке",
+    len(r77) == 1 and r77[0]["lookup"] == "202" and r77[0]["prio"] == 202
+    and "10.23.45.77" in open(EXPL).read().split(), [rt_rules(), open(EXPL).read()])
+rt_reset()
+rbash('exits_is_up() { return 0; }; exits_live_nodes() { :; }; rt_fail_mode() { echo direct; }; exits_new_client 10.23.45.78')
+chk("живых нод нет, «напрямую» — правила нет, но в списке (поднимется нода — сторож поставит)",
+    not rt_rules() and "10.23.45.78" in open(EXPL).read().split(), [rt_rules(), open(EXPL).read()])
+open(EXST, "w").write("active\nmode=all\nbalancer=single\nsingle_exit=\norder=\nnew=shared\n")
+rbash(EXUP + "exits_new_client 10.23.45.79")
+chk("режим «все» — новый клиент ни в список, ни в правила (его ведёт правило подсети)",
+    not rt_rules() and "10.23.45.79" not in open(EXPL).read().split(), [rt_rules(), open(EXPL).read()])
+open(EXST, "w").write("active\nmode=peers\nbalancer=single\nsingle_exit=\norder=\nnew=off\n")
+rbash(EXUP + "exits_new_client 10.23.45.80")
+chk("выход новых «напрямую» — ни списка, ни правила",
+    not rt_rules() and "10.23.45.80" not in open(EXPL).read().split(), [rt_rules(), open(EXPL).read()])
+if saved_expl is None:
+    os.remove(EXPL)
+else:
+    open(EXPL, "w").write(saved_expl)
+open(EXST, "w").write("inactive\nmode=all\nbalancer=single\nsingle_exit=\n")
+rt_reset()
 
 # Аварийный сброс — все напрямую, режимы ни при чём
 open(WSTATE, "w").write("on\n")

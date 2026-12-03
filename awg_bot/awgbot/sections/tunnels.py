@@ -721,13 +721,28 @@ async def _ex_clients(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
     route = {"kind": "exits", "mode": d.get("mode") or "all"}
     label = {"off": "напрямую", "shared": "общий"}
     page = int(arg) if arg.isdigit() else 0
+    # Выход новых клиентов — только в режиме «выбранные»: при «все» новые и так идут через ноды
+    peers, new = route["mode"] == "peers", d.get("new") == "shared"
     text = "<b>👥 Клиенты и exit-ноды</b>\n"
     text += ("Нажми клиента, чтобы выбрать его выход." if d.get("up")
              else "Маршруты выключены — выбор вступит в силу, когда их включишь.") + clients.odd_note(odd)
+    if peers:
+        text += f"\nНовые клиенты: <b>{'через общий выход' if new else 'напрямую'}</b>."
     await ui.render(cb, text, ui.kb(
         ui.paged([(f"{c['name']} → {label.get(clients.exit_of(c, route), clients.exit_of(c, route))}",
                    ex.data("pick", c["name"])) for c in rows], page, lambda p: ex.data("cl", str(p))),
+        ("🆕 Новые напрямую" if new else "🆕 Новые → общий", ex.data("new", "off" if new else "shared"))
+        if peers else None,
         ui.back("ex")))
+
+
+@ex("new")
+async def _ex_new(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
+    r = await api.call("exits", "new", "shared" if arg == "shared" else "off")
+    if not r.ok:
+        await ui.render(cb, ui.fail(r, "Новые клиенты"), ui.kb(ui.back(ex.data("cl"))))
+        return
+    await _ex_clients(cb, state, "")
 
 
 @ex("pick")

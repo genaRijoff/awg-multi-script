@@ -756,7 +756,7 @@ _api_exits() {
   shift || true
   case "$a" in
     status)
-      { _kv up:b "$(_b exits_is_up)"; _kv mode "$(exits_state_get mode)"
+      { _kv up:b "$(_b exits_is_up)"; _kv mode "$(exits_state_get mode)"; _kv new "$(exits_new_get)"
         _kv balancer "$(exits_state_get balancer)"; _kv single "$(exits_state_get single_exit)"
         _kv order:j "$(exits_order | py json-list)"; _kv active "$(exits_is_up && exits_shared_now)"
         _kv watch:b "$(_b unit_active "$EXITS_HEALTH_TIMER")"; _kv block:b "$(_b tunfail_block exits)"
@@ -783,11 +783,12 @@ _api_exits() {
       [[ -n "${1:-}" ]] || { _api_usage "exits order НОДА [НОДА...]"; return; }
       exits_set_order "$@" ;;
     mode) exits_mode "${1:-}" ;;
+    new) exits_new "${1:-}" ;;
     client)
       # all / none без второго аргумента — все клиенты; с ним — клиент с таким именем
       [[ "${1:-}" == all || "${1:-}" == none || -n "${2:-}" ]] || { _api_usage "exits client ИМЯ off|shared|НОДА | all | none"; return; }
       exits_client "$1" "${2:-}" ;;
-    *) _api_usage "exits status [check]|add ИМЯ (stdin)|del ИМЯ|up [all|peers]|down|mode all|peers|balance single НОДА|ecmp|order НОДА...|client ИМЯ off|shared|НОДА|all|none" ;;
+    *) _api_usage "exits status [check]|add ИМЯ (stdin)|del ИМЯ|up [all|peers]|down|mode all|peers|balance single НОДА|ecmp|order НОДА...|new off|shared|client ИМЯ off|shared|НОДА|all|none" ;;
   esac
 }
 

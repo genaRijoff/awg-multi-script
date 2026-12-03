@@ -665,6 +665,30 @@ async def run():
     chk("exit-ноды → клиенты: у alice нода, у bob общий выход",
         any(t == "alice → n1" for t, _ in buttons) and any(t == "bob → общий" for t, _ in buttons),
         [t for t, _ in buttons][:4])
+    # Выход новых клиентов («выбранные»): по умолчанию напрямую, 🆕 — сразу на общий выход
+    chk("«выбранные»: новые клиенты напрямую, кнопка «🆕 Новые → общий»",
+        "Новые клиенты: <b>напрямую</b>" in text and ("🆕 Новые → общий", "ex:new:shared") in buttons, [text, buttons])
+    text, buttons = screen(await press("ex:new:shared"))
+    with open(os.path.join(awg_dir, "exits_state")) as f:
+        exs = f.read()
+    chk("🆕 → общий выход: new=shared, на экране — обратная кнопка",
+        "new=shared" in exs and "Новые клиенты: <b>через общий выход</b>" in text
+        and ("🆕 Новые напрямую", "ex:new:off") in buttons, [text, buttons, exs])
+    await press("cl:add")
+    await say("erin")
+    await press("cl:ne:+1d")
+    text, _ = screen(await press("cl:nm:none"))
+    with open(os.path.join(awg_dir, "exits_peers.list")) as f:
+        peers = f.read().split()
+    erin = next((c for c in await botapi.data("clients", "list", default=[]) or [] if c.get("name") == "erin"), {})
+    chk("новый клиент erin — сразу на общем выходе: в списке и в карточке",
+        erin.get("ip") in peers and "Маршрут: exit-ноды, общий выход" in text, [erin.get("ip"), peers, text])
+    await press("cl:del:erin")
+    await press("cl:delok:erin")
+    text, buttons = screen(await press("ex:new:off"))
+    with open(os.path.join(awg_dir, "exits_state")) as f:
+        exs = f.read()
+    chk("🆕 → напрямую: new=off", "new=off" in exs and "Новые клиенты: <b>напрямую</b>" in text, [text, exs])
     _, buttons = screen(await press("ex:del"))
     node = next(d for t, d in buttons if t.endswith(" n1"))
     text, buttons = screen(await press(node))
