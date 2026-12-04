@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.73"
+VERSION="v1.2.74"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -554,6 +554,18 @@ EXPIRE_BIN="/usr/local/bin/awg2-expire-check"
 EXPIRE_STATE_DIR="/var/lib/awg2-expire"
 EXPIRE_LOG="/var/log/awg2-expire.log"
 EXPIRE_SUSPEND_IP="127.0.0.2/32"
+
+# DNS в конфигах клиентов (AWG и WG + обфускатор) — тот же список в боте
+# (ui.CLIENT_DNS) и в панели (CLIENT_DNS); первый — по умолчанию
+CLIENT_DNS=(
+  "Cloudflare|1.1.1.1, 1.0.0.1"
+  "Google|8.8.8.8, 8.8.4.4"
+  "Quad9|9.9.9.9, 149.112.112.112"
+  "DNS4EU|86.54.11.1, 86.54.11.13"
+  "OpenDNS|208.67.222.222, 208.67.220.220"
+  "AdGuard|94.140.14.14, 94.140.15.15"
+  "Control D|76.76.2.0, 76.76.10.0"
+)
 TRAFFIC_DB="$STATE_DIR/traffic.json"          # трафик клиентов по дням (таймер сроков)
 
 # ── WG + обфускатор ───────────────────────────────────────
@@ -3167,25 +3179,24 @@ server_start_new() {
 pick_awg_net() { taken_networks | py pick-net awg; }
 
 # ── Создание сервера (меню) ───────────────────────────────
-_choose_dns() {
-  local c d
-  echo -e "  ${C}1)${N} Cloudflare ${D}1.1.1.1${N}"
-  echo -e "  ${C}2)${N} Google ${D}8.8.8.8${N}"
-  echo -e "  ${C}3)${N} Quad9 ${D}9.9.9.9${N}"
-  echo -e "  ${C}4)${N} Яндекс ${D}77.88.8.8${N}"
-  echo -e "  ${C}5)${N} Вручную"
-  read_choice c "${C}  DNS клиентов [1-5] (Enter = 1): ${N}" 1 5 1
-  case "$c" in
-    1) S_DNS="1.1.1.1, 1.0.0.1" ;; 2) S_DNS="8.8.8.8, 8.8.4.4" ;;
-    3) S_DNS="9.9.9.9, 149.112.112.112" ;; 4) S_DNS="77.88.8.8, 77.88.8.1" ;;
-    5) while true; do
-         read_line d "${C}  DNS через запятую: ${N}"
-         [[ -n "$d" ]] || { S_DNS="1.1.1.1, 1.0.0.1"; break; }
-         valid_dns_list "$d" && { S_DNS="$d"; break; }
-         warn "Нужны IPv4-адреса через запятую"
-       done ;;
-  esac
+# DNS клиентов из CLIENT_DNS или вручную → в переменную $1
+_pick_client_dns() {  # переменная
+  local __var="$1" __c __d __i __n=${#CLIENT_DNS[@]}
+  for __i in "${!CLIENT_DNS[@]}"; do
+    echo -e "  ${C}$((__i + 1)))${N} ${CLIENT_DNS[$__i]%%|*} ${D}${CLIENT_DNS[$__i]#*|}${N}"
+  done
+  echo -e "  ${C}$((__n + 1)))${N} Вручную"
+  read_choice __c "${C}  DNS клиентов [1-$((__n + 1))] (Enter = 1): ${N}" 1 $((__n + 1)) 1
+  if (( __c <= __n )); then printf -v "$__var" '%s' "${CLIENT_DNS[$((__c - 1))]#*|}"; return 0; fi
+  while true; do
+    read_line __d "${C}  DNS через запятую: ${N}"
+    [[ -n "$__d" ]] || { printf -v "$__var" '%s' "${CLIENT_DNS[0]#*|}"; return 0; }
+    valid_dns_list "$__d" && { printf -v "$__var" '%s' "$__d"; return 0; }
+    warn "Нужны IPv4-адреса через запятую"
+  done
 }
+
+_choose_dns() { _pick_client_dns S_DNS; }
 
 _choose_mtu() {  # $1 — значение по умолчанию
   local c v i opts=("$1")
@@ -6617,6 +6628,23 @@ warp_obfs_line() {
   echo
 }
 
+# Дата-центр Cloudflare по коду из cdn-cgi/trace: FRA → «Frankfurt, Германия (FRA)»;
+# неизвестный код — как есть (таблица — в помощнике, py colo)
+colo_label() {
+  local city="" cc="" name=""
+  [[ "${1:-}" =~ ^[A-Z]{3}$ ]] || { printf '%s' "${1:-}"; return 0; }
+  IFS=$'\t' read -r city cc name < <(py colo "$1" 2>/dev/null) || true
+  if [[ -n "$city" ]]; then printf '%s, %s (%s)' "$city" "${name:-$cc}" "$1"; else printf '%s' "$1"; fi
+}
+
+# Страна по коду: DE → «Германия (DE)»; нет в таблице — код
+cc_label() {
+  local cc="" name=""
+  [[ "${1:-}" =~ ^[A-Z]{2}$ ]] || { printf '%s' "${1:-}"; return 0; }
+  IFS=$'\t' read -r cc name < <(py colo-find "$1" 2>/dev/null) || true
+  if [[ "$cc" == "$1" && -n "$name" ]]; then printf '%s (%s)' "$name" "$1"; else printf '%s' "$1"; fi
+}
+
 # Страна поиска: две буквы — запомнить (её держит и автопилот), пусто — любая,
 # auto — запомненная. Итог — в WS_CC.
 WS_CC=""
@@ -6687,7 +6715,7 @@ warp_endpoint_best() {
     rc=$?
     (( rc == 1 )) || return "$(( rc ? 1 : 0 ))"
   done
-  err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $WS_CC} — его вывод:"
+  err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $(cc_label "$WS_CC")} — его вывод:"
   _warpscout_tail <<< "$WS_OUT"
   info "WARP при этом может работать и на текущем endpoint. Не помогает — «Подобрать обфускацию»"
   return 1
@@ -6703,7 +6731,7 @@ warp_obfs_find() {  # [страна|auto]
   _warp_country "${1:-auto}" || return 1
   _warpscout_ready || return 1
   for g in "${WARP_I1_KINDS[@]}"; do
-    info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $WS_CC} (минута-две)..."
+    info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $(cc_label "$WS_CC")} (минута-две)..."
     _warp_scan_apply -gen-i1 "$g" ${WS_CC:+-country "$WS_CC"}
     rc=$?
     (( rc == 0 )) && { ok "Подошёл первый пакет «$g»"; return 0; }
@@ -6741,15 +6769,38 @@ warp_endpoint_set() {  # ip:порт
   ok "Endpoint: $1"
 }
 
+# Страна выхода WARP в меню: название, город или код (Германия, Frankfurt, DE),
+# Enter — любая. Несколько совпадений — выбор номером. Итог — код в WARP_ASKED_CC
+WARP_ASKED_CC=""
+warp_ask_country() {
+  local q rows=() i c
+  while true; do
+    WARP_ASKED_CC=""
+    read_line q "${C}  Страна выхода — название, город или код (Enter — любая): ${N}"
+    [[ -n "${q// /}" ]] || return 0
+    mapfile -t rows < <(py colo-find "$q" 2>/dev/null)
+    case ${#rows[@]} in
+      0) warn "Не нашлось: «$q» — напиши иначе (Германия, Frankfurt, DE)"; continue ;;
+      1) WARP_ASKED_CC="${rows[0]%%$'\t'*}"; info "Страна: ${rows[0]#*$'\t'} (${WARP_ASKED_CC})"; return 0 ;;
+    esac
+    (( ${#rows[@]} <= 30 )) || { warn "Нашлось ${#rows[@]} — уточни запрос"; continue; }
+    for i in "${!rows[@]}"; do printf "  %2d) %s ${D}%s${N}\n" "$((i + 1))" "${rows[$i]#*$'\t'}" "${rows[$i]%%$'\t'*}"; done
+    read_choice c "${C}  Номер (0 — искать иначе): ${N}" 0 "${#rows[@]}" 0
+    (( c )) || continue
+    WARP_ASKED_CC="${rows[$((c - 1))]%%$'\t'*}"
+    return 0
+  done
+}
+
 warp_find_endpoint() {
-  local c country rep lines=() i out ip
+  local c rep lines=() i out ip
   [[ "$(warp_backend)" == wg ]] || { warn "Только для бэкенда wg"; return 0; }
   echo -e "  ${C}1)${N} Найти лучший и применить"
   echo -e "  ${C}2)${N} Показать список и выбрать"
   read_choice c "${C}  Выбор [1-2] (Enter = 1): ${N}" 1 2 1
   if [[ "$c" == 1 ]]; then
-    read_line country "${C}  Страна выхода (DE,NL..., Enter — любая): ${N}"
-    warp_endpoint_best "$country"
+    warp_ask_country
+    warp_endpoint_best "$WARP_ASKED_CC"
     return
   fi
   _warpscout_ready || return 1
@@ -6782,7 +6833,7 @@ warp_autopilot() {  # on|off
       unit_active awg-warp-healthcheck.timer || warp_health_on >/dev/null || return 1
       _warp_health_emit || return 1
       ok "Автопилот включён: WARP перестал отвечать — клиенты напрямую, а он ищет другой узел$(
-        [[ -s "$WARP_SCOUT_COUNTRY" ]] && echo " в стране $(cat "$WARP_SCOUT_COUNTRY")") и возвращает WARP" ;;
+        [[ -s "$WARP_SCOUT_COUNTRY" ]] && echo " в стране $(cc_label "$(cat "$WARP_SCOUT_COUNTRY")")") и возвращает WARP" ;;
     off) rm -f "$WARP_AUTOPILOT"; ok "Автопилот выключен" ;;
     *) err "Автопилот: on | off"; return 1 ;;
   esac
@@ -6823,11 +6874,13 @@ warp_status() {
     trace=$(curl -4 -s --max-time 4 --interface "$WARP_IF" https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
     st=$(sed -n 's/^warp=//p' <<< "$trace"); colo=$(sed -n 's/^colo=//p' <<< "$trace"); wip=$(sed -n 's/^ip=//p' <<< "$trace")
     case "$st" in
-      plus) echo -e "  Туннель   : ${G}● Warp+${N} ${D}$colo${N}" ;;
-      on)   echo -e "  Туннель   : ${G}● WARP${N} ${D}$colo${N}" ;;
+      plus) echo -e "  Туннель   : ${G}● Warp+${N}" ;;
+      on)   echo -e "  Туннель   : ${G}● WARP${N}" ;;
       "")   echo -e "  Туннель   : ${R}▲ Cloudflare не отвечает${N}" ;;
       *)    echo -e "  Туннель   : ${Y}▲ интерфейс есть, трафик мимо WARP ($st)${N}" ;;
     esac
+    # Дата-центр Cloudflare, через который сейчас выходит WARP (город и страна)
+    [[ ( "$st" == on || "$st" == plus ) && -n "$colo" ]] && echo -e "  Дата-центр: ${W}$(colo_label "$colo")${N}"
     [[ -n "$wip" ]] && echo -e "  Внешний IP: ${C}$wip${N}"
     n=$(grep -c . "$WARP_PEERS" 2>/dev/null || true); total=$(clients_name_ip | wc -l)
     echo -e "  Клиентов  : ${W}${n:-0}${N} из $total через WARP"
@@ -6844,7 +6897,7 @@ warp_status() {
     else echo -e "  Обфускация: ${D}нет — чистый WireGuard${N}"; fi
     if [[ -f "$WARP_AUTOPILOT" ]]; then
       cc=$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null || true)
-      echo -e "  Автопилот : ${G}● вкл${N} ${D}${cc:+страна $cc}${cc:-любая страна}${N}"
+      echo -e "  Автопилот : ${G}● вкл${N} ${D}${cc:+страна $(cc_label "$cc")}${cc:-любая страна}${N}"
     else echo -e "  Автопилот : ${D}○ выкл${N}"; fi
   fi
 }
@@ -11241,11 +11294,7 @@ wgobf_install() {
   echo -e "  ${D}Клиенты без обфускатора (iOS) могут подключаться обычным WireGuard —${N}"
   echo -e "  ${D}но такой трафик DPI видит как WireGuard.${N}"
   clean=0; ask_yes "  Пускать клиентов без обфускатора? [y/N]: " n && clean=1
-  echo -e "  ${C}1)${N} Cloudflare"
-  echo -e "  ${C}2)${N} Google"
-  echo -e "  ${C}3)${N} Quad9"
-  read_choice c "${C}  DNS клиентов [1-3] (Enter = 1): ${N}" 1 3 1
-  case "$c" in 2) dns="8.8.8.8, 8.8.4.4" ;; 3) dns="9.9.9.9, 149.112.112.112" ;; *) dns="1.1.1.1, 1.0.0.1" ;; esac
+  _pick_client_dns dns
   read_line first "${C}  Имя первого клиента (Enter = client1): ${N}"
   first="${first// /}"
   wgobf_install_opts "endpoint=$ep" ${port:+"port=$port"} "masking=$mask" "clean=$clean" "dns=$dns" "client=${first:-client1}" \
@@ -12628,11 +12677,72 @@ update_peek() {
           "${mp}${UPDATE_URL}?nocache=$(date +%s)" 2>/dev/null | grep -m1 '^VERSION=' | cut -d'"' -f2)
     if [[ "$v" =~ ^v?[0-9]+\.[0-9]+ ]]; then
       printf '%s %s\n' "$v" "$(date +%s)" > "$UPDATE_CACHE" 2>/dev/null || true
+      # Бот и панель ставятся той же кнопкой — их версия в канале тоже нужна
+      update_bot_peek >/dev/null 2>&1 || true
       echo "$v"
       return 0
     fi
   done
   return 1
+}
+
+# Версия бота и панели в канале: __version__ из awg_bot/awgbot/__init__.py
+# (напрямую и через зеркала) → кэш рядом с кэшем awg2.
+update_bot_peek() {
+  local mp v url="${UPDATE_URL%/*}/awg_bot/awgbot/__init__.py"
+  for mp in "${GH_MIRRORS[@]}"; do
+    v=$(curl -fsSL --connect-timeout 5 --max-time 10 --max-filesize 16384 -H 'Cache-Control: no-cache' \
+          "${mp}${url}?nocache=$(date +%s)" 2>/dev/null | sed -n 's/^__version__ = "\([0-9][0-9.]*\)".*/\1/p' | head -1)
+    if [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+      printf '%s %s\n' "$v" "$(date +%s)" > "$UPDATE_CACHE.bot" 2>/dev/null || true
+      echo "$v"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Что из кода бота стоит на сервере: bot (бот, а с ним и панель, если она
+# есть) | web (только веб-панель) | пусто
+update_code_kind() { if bot_installed; then echo bot; elif web_installed; then echo web; fi; }
+
+_ver_newer() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$2" ]]; }  # $2 новее $1
+
+# Бот и панель в канале новее установленных → их версия (по кэшу, без сети)
+update_bot_available() {
+  local v
+  [[ -n "$(update_code_kind)" ]] || return 1
+  v=$(awk '{print $1; exit}' "$UPDATE_CACHE.bot" 2>/dev/null)
+  [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]] && _ver_newer "$(bot_version)" "$v" || return 1
+  echo "$v"
+}
+
+# Бот и панель — из канала и без вопросов: вторая половина кнопки «Обновить»
+# (её делает уже новый awg2) и «Обновить бота». Только канал: распакованный
+# архив Тулзы на диске бывает старым, и «обновление» из него откатило бы бота.
+# Та же версия — не трогаем; в канале старее установленной — тоже (force —
+# переустановить всё равно).
+update_code() {
+  local kind cur new installer
+  kind=$(update_code_kind)
+  [[ -n "$kind" ]] || return 0
+  cur=$(bot_version)
+  new=$(update_bot_peek || true)
+  if [[ "${1:-}" != force && -n "$new" && -n "$cur" ]]; then
+    [[ "$new" == "$cur" ]] && { ok "Бот и панель — уже последние ($cur)"; return 0; }
+    _ver_newer "$new" "$cur" && { ok "Бот и панель новее канала ($cur, в канале $new) — не трогаю"; return 0; }
+  fi
+  info "Бот и панель: ${cur:-?} → ${new:-из канала}"
+  mktmp installer -d || return 1
+  installer+="/awg-bot-install.sh"
+  curl -fsSL --connect-timeout 10 --max-time 60 "$BOT_INSTALL_URL" -o "$installer" \
+    || { err "Не скачался установщик бота: $BOT_INSTALL_URL"; return 1; }
+  if [[ "$kind" == web ]]; then
+    grep -q -- '--web-only' "$installer" || { err "В канале $(update_channel_label) нет установщика веб-панели"; return 1; }
+    AWG_REPO_URL="https://github.com/$UPDATE_REPO" bash "$installer" --web-only </dev/null
+  else
+    AWG_REPO_URL="https://github.com/$UPDATE_REPO" bash "$installer" </dev/null
+  fi
 }
 
 # CHANGELOG.md канала (лежит рядом с awg2.sh) → UPDATE_CHANGELOG; напрямую и
@@ -12811,6 +12921,8 @@ self_install_offer() {
   log_info "awg2 $VERSION_SHOW установлен из $self"
 }
 
+# «Обновить»: awg2, затем бот и панель — по порядку и без вопросов. Откат
+# (в канале версия старше) — по-прежнему только явным «yes».
 do_self_update() {
   local cur_n new_n target="$SCRIPT_PATH"
   [[ -f "$target" ]] || target=$(readlink -f "$0")
@@ -12819,14 +12931,14 @@ do_self_update() {
   if (( 10#$new_n < 10#$cur_n )); then
     warn "В канале версия старше текущей — это откат"
     read_confirm "${R}  Откатиться до $UPDATE_NEW? (введи yes): ${N}" || return 0
-  elif (( 10#$new_n == 10#$cur_n )); then
-    cmp -s "$target" "$UPDATE_FILE" && { ok "Уже последняя версия"; return 0; }
-    ask_yes "  Версия та же, но файл отличается. Перезаписать? [y/N]: " n || return 0
-  else
-    ask_yes "  Установить $UPDATE_NEW? [Y/n]: " y || return 0
+  elif (( 10#$new_n == 10#$cur_n )) && cmp -s "$target" "$UPDATE_FILE"; then
+    ok "awg2 — уже последняя версия ($VERSION)"
+    update_code || return 1
+    return 0
   fi
   update_install force || return 1
-  # В памяти старый код, а bash дочитывает файл по ходу — продолжать здесь нельзя
+  # В памяти старый код, а bash дочитывает файл по ходу — продолжать здесь
+  # нельзя: бота и панель обновит уже новый awg2 (--post-update)
   info "Перезапускаюсь..."
   exec "$target" --post-update "$VERSION"
 }
@@ -12938,13 +13050,15 @@ do_update_menu() {
   local c upd
   while true; do
     echo ""
-    hdr "Обновление скрипта"
+    hdr "Обновление"
     echo -e "  Версия : ${W}$VERSION_SHOW${N}"
     echo -e "  Канал  : $([[ "$UPDATE_CHANNEL" == beta ]] && echo -e "${Y}бета${N}" || echo -e "${G}стабильный${N}") ${D}($UPDATE_REPO)${N}"
     upd=$(update_available || true)
     [[ -n "$upd" ]] && echo -e "  Доступна: ${G}$upd${N}"
     echo ""
-    echo -e "  ${C}1)${N} Обновить скрипт"
+    upd=$(update_bot_available || true)
+    [[ -n "$upd" ]] && echo -e "  Бот и панель: ${W}$(bot_version)${N} → ${G}$upd${N}"
+    echo -e "  ${C}1)${N} Обновить ${D}— awg2, затем бот и панель${N}"
     if [[ "$UPDATE_CHANNEL" == beta ]]; then echo -e "  ${C}2)${N} Вернуться на стабильный канал"
     else echo -e "  ${C}2)${N} Бета-канал ${D}(ранние сборки)${N}"; fi
     echo -e "  ${W}0)${N} ← Назад"
@@ -17502,7 +17616,8 @@ _api_warp() {
         # Обфускация AmneziaWG в профиле (wg), автопилот и страна поиска узла
         _kv obfs "$([[ "$be" == wg ]] && warp_obfs_line)"
         _kv autopilot:b "$(_b test -f "$WARP_AUTOPILOT")"
-        _kv country "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)"; } | api_obj
+        _kv country "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)"
+        _kv country_label "$(cc_label "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)")"; } | api_obj
       warp_status ;;
     install) if [[ "$be" == wg ]]; then warp_wg_install; else warp_usque_install; fi ;;
     up) warp_up ;;
@@ -17532,6 +17647,8 @@ _api_warp() {
       [[ -s "$API_IN" ]] || { err "Профиль wgcf-profile.conf передаётся через stdin"; return 1; }
       warp_import < "$API_IN" ;;
     endpoint) warp_endpoint_best "${1:-}" ;;
+    # Страны с дата-центрами Cloudflare (по запросу — найденные): выбор страны поиска узла
+    countries) py colo-countries "$@" > "$API_DATA" ;;
     obfs) warp_obfs_find "${1:-auto}" ;;
     autopilot) warp_autopilot "${1:-}" ;;
     scout-update) warpscout_update ;;
@@ -17539,7 +17656,7 @@ _api_warp() {
       [[ "${1:-}" =~ ^(wg|usque)$ ]] || { _api_usage "warp backend wg|usque"; return; }
       warp_set_backend "$1" ;;
     remove) warp_uninstall ;;
-    *) _api_usage "warp status|install|up|down|restart|probe [ping]|health on|off|license КЛЮЧ|import (stdin)|endpoint [СТРАНА|auto]|obfs [СТРАНА|auto]|autopilot on|off|scout-update|backend wg|usque|remove" ;;
+    *) _api_usage "warp status|install|up|down|restart|probe [ping]|health on|off|license КЛЮЧ|import (stdin)|endpoint [СТРАНА|auto]|obfs [СТРАНА|auto]|countries [ЗАПРОС]|autopilot on|off|scout-update|backend wg|usque|remove" ;;
   esac
 }
 
@@ -17917,19 +18034,30 @@ _api_update() {
     status)
       v=$(update_available || true)
       { _kv version "$VERSION_SHOW"; _kv channel "$UPDATE_CHANNEL"; _kv repo "$UPDATE_REPO"
-        _kv available "$v"; } | api_obj ;;
+        _kv available "$v"; _kv code "$(update_code_kind)"; _kv bot "$(bot_version)"
+        _kv bot_available "$(update_bot_available || true)"; } | api_obj ;;
     check)
       v=$(update_peek) || { err "Канал обновлений недоступен ($UPDATE_REPO)"; return 1; }
       { _kv version "$VERSION_SHOW"; _kv latest "$v"; _kv channel "$UPDATE_CHANNEL"
-        _kv newer:b "$( (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) && echo 1 || echo 0)"; } | api_obj
+        _kv newer:b "$( (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) && echo 1 || echo 0)"
+        _kv code "$(update_code_kind)"; _kv bot "$(bot_version)"
+        _kv bot_latest "$(awk '{print $1; exit}' "$UPDATE_CACHE.bot" 2>/dev/null)"
+        _kv bot_available "$(update_bot_available || true)"; } | api_obj
       info "Текущая: $VERSION, в канале: $v" ;;
     install)
+      # Одна кнопка «Обновить»: awg2, затем бот и панель — по порядку. Бота и
+      # панель ставит уже новый awg2 (--update-code); он же перезапускает их
+      # в самом конце — задача идёт своей службой и перезапуск переживает
       update_fetch || return 1
       update_install "${1:-}" || return 1
       # Служебные скрипты перегенерирует уже новая версия
       v="$SCRIPT_PATH"; [[ -f "$v" ]] || v="$API_SELF"
       "$v" api version >/dev/null 2>&1 || true
-      { _kv version "$UPDATE_NEW"; } | api_obj ;;
+      if ! "$v" --update-code "${1:-}"; then
+        err "awg2 обновлён до $UPDATE_NEW, а бот и панель — нет: повтори «Обновить»"
+        return 1
+      fi
+      { _kv version "$UPDATE_NEW"; _kv bot "$(bot_version)"; } | api_obj ;;
     channel)
       update_channel_set "${1:-}" || return 1
       ok "Канал: $(update_channel_label)" ;;
@@ -17955,7 +18083,8 @@ _api_bot() {
       { _kv installed:b "$(_b bot_installed)"; _kv active:b "$(_b unit_active "$BOT_UNIT")"
         _kv version "$(bot_version)"; _kv proxy "$(bot_proxy_mask "$(bot_proxy_get)")"; } | api_obj ;;
     restart) unit_active "$BOT_UNIT" || { err "Бот не запущен"; return 1; }; bot_restart ;;
-    update) bot_installed || { err "Бот не установлен"; return 1; }; bot_install ;;
+    # Бот и панель — из канала (не из архива на диске), и при одной веб-панели тоже
+    update) [[ -n "$(update_code_kind)" ]] || { err "Ни бота, ни веб-панели нет"; return 1; }; update_code force ;;
     proxy)
       case "${1:-}" in
         get) { _kv proxy "$(bot_proxy_mask "$(bot_proxy_get)")"; } | api_obj ;;
@@ -18285,7 +18414,7 @@ _api_readonly() {
   case "$a $b" in
     "server info"|"module report"|"module tags"|"module check"|"module backups"|"clients "|"clients list"|\
     "client conf"|"traffic daily"|"traffic now"|"backup list"|"backup inspect"|"backup pack"|"tunnels "|"tunnels status"|\
-    "tunnels clients"|"warp status"|"warp probe"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
+    "tunnels clients"|"warp status"|"warp probe"|"warp countries"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
     "cascade diag"|"dns status"|"wgobf status"|"wgobf clients"|"wgobf presets"|"update status"|"update check"|"update changelog"|\
     "bot status"|"cert "|"cert status"|"cert find"|"web status"|"antiscan status"|"amnezia "|"amnezia status"|\
     "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;
@@ -18498,6 +18627,8 @@ main() {
   case "${1:-}" in
     --status) do_status; exit 0 ;;
     --post-update) post="${2:-?}" ;;
+    # Вторая половина «Обновить» из бота и панели: бот и панель — уже новым awg2
+    --update-code) AUTO_MODE=1; update_code "${2:-}" && exit 0 || exit 1 ;;
     --interactive) ;;
     --auto|-auto) AUTO_MODE=1; do_autoinstall; exit ;;
     --add-client)
@@ -18526,6 +18657,8 @@ main() {
   esac
 
   log_info "=== AWG Toolza $VERSION_SHOW ==="
+  # Перезапуск после «Обновить» в меню: awg2 уже новый — теперь бот и панель
+  [[ -n "$post" ]] && { AUTO_MODE=1 update_code || warn "Бот и панель не обновились — повтори «Обновить»"; }
   [[ -z "$post" ]] && { self_install_offer || true; }
   update_check_async || true
   upstream_refresh_async || true
@@ -20355,7 +20488,7 @@ if __name__ == "__main__":
 '
 # CPS_GENERATOR_END v2
 
-_PY_HELPER_SUM=aa12014b29157c85
+_PY_HELPER_SUM=b35d8e689f25c968
 IFS= read -r -d '' _PY_HELPER <<'__AWG2_PY_HELPER__' || true
 """Встроенный помощник awg2: разбор и атомарная правка конфигов, JSON Xray,
 расчёты подсетей, разбор pcap. Вызывается как `py <команда> [аргументы]`.
@@ -20373,6 +20506,7 @@ import re
 import struct
 import sys
 import time
+import unicodedata
 import urllib.parse
 
 
@@ -23384,6 +23518,567 @@ def cmd_api_jobs(jobs_dir, *active_ids):
     print(json.dumps(rows, ensure_ascii=False))
 
 
+# ── Дата-центры Cloudflare ────────────────────────────────
+# colo из cdn-cgi/trace (FRA, AMS…) → город и страна: статус WARP по-человечески
+# и выбор страны поиска узла по названию, городу или коду. Данные — списки
+# speed.cloudflare.com/locations и cloudflarestatus.com (по сборке
+# Netrvin/cloudflare-colo-list, MIT), декабрь 2026; названия стран — по-русски.
+CF_COLOS = """
+AAE DZ Annaba
+ABJ CI Abidjan
+ABQ US Albuquerque
+ACC GH Accra
+ACX CN Xingyi
+ADB TR Izmir
+ADD ET Addis Ababa
+ADL AU Adelaide
+AGR IN Agra
+AIP IN Jalandhar
+AKL NZ Auckland
+AKX KZ Aktobe
+ALA KZ Almaty
+ALG DZ Algiers
+AMD IN Ahmedabad
+AMM JO Amman
+AMS NL Amsterdam
+ANC US Anchorage
+ARI CL Arica
+ARN SE Stockholm
+ARU BR Aracatuba
+ASK CI Yamoussoukro
+ASU PY Asunción
+ATH GR Athens
+ATL US Atlanta
+AUS US Austin
+AVA CN Anshun
+BAH BH Manama
+BAQ CO Barranquilla
+BBI IN Bhubaneswar
+BCN ES Barcelona
+BDQ IN Jamnagar
+BEG RS Belgrade
+BEL BR Belém
+BEY LB Beirut
+BGI BB Bridgetown
+BGR US Bangor
+BGW IQ Baghdad
+BKK TH Bangkok
+BLR IN Bangalore
+BNA US Nashville
+BNE AU Brisbane
+BOD FR Bordeaux
+BOG CO Bogotá
+BOM IN Mumbai
+BOS US Boston
+BRU BE Brussels
+BSB BR Brasilia
+BSR IQ Basra
+BTS SK Bratislava
+BUD HU Budapest
+BWN BN Bandar Seri Begawan
+CAI EG Cairo
+CAN CN Guangzhou
+CAW BR Campos dos Goytacazes
+CBR AU Canberra
+CCU IN Kolkata
+CDG FR Paris
+CEB PH Cebu
+CFC BR Cacador
+CGB BR Cuiaba
+CGD CN Changde
+CGK ID Jakarta
+CGO CN Zhengzhou
+CGP BD Chittagong
+CGY PH Cagayan de Oro
+CHC NZ Christchurch
+CJB IN Coimbatore
+CKG CN Chongqing
+CLE US Cleveland
+CLO CO Cali
+CLT US Charlotte
+CMB LK Colombo
+CMH US Columbus
+CNF BR Belo Horizonte
+CNN IN Kannur
+CNX TH Chiang Mai
+COK IN Kochi
+COR AR Córdoba
+CPH DK Copenhagen
+CPT ZA Cape Town
+CRK PH Tarlac City
+CSX CN Changsha
+CTU CN Chengdu
+CVG US Cincinnati
+CWB BR Curitiba
+CZL DZ Constantine
+CZX CN Changzhou
+DAC BD Dhaka
+DAD VN Da Nang
+DAR TZ Dar es Salaam
+DEL IN New Delhi
+DEN US Denver
+DFW US Dallas
+DKR SN Dakar
+DLA CM Douala
+DLC CN Dalian
+DME RU Moscow
+DMM SA Dammam
+DOH QA Doha
+DPS ID Denpasar
+DTW US Detroit
+DUB IE Dublin
+DUR ZA Durban
+DUS DE Düsseldorf
+DXB AE Dubai
+DYU TJ Dushanbe
+EBB UG Kampala
+EBL IQ Erbil
+EVN AM Yerevan
+EWR US Newark
+EZE AR Buenos Aires
+FCO IT Rome
+FIH CD Kinshasa
+FLN BR Florianopolis
+FOC CN Fuzhou
+FOR BR Fortaleza
+FRA DE Frankfurt
+FRU KG Bishkek
+FSD US Sioux Falls
+FUK JP Fukuoka
+FUO CN Foshan
+GBE BW Gaborone
+GDL MX Guadalajara
+GEO GY Georgetown
+GIG BR Rio de Janeiro
+GND GD St. George's
+GOT SE Gothenburg
+GRU BR São Paulo
+GUA GT Guatemala City
+GUM GU Hagatna
+GVA CH Geneva
+GYD AZ Baku
+GYE EC Guayaquil
+GYN BR Goiania
+HAK CN Chengmai
+HAM DE Hamburg
+HAN VN Hanoi
+HBA AU Hobart
+HEL FI Helsinki
+HFA IL Haifa
+HGH CN Shaoxing
+HKG HK Hong Kong
+HNL US Honolulu
+HRE ZW Harare
+HYD IN Hyderabad
+HYN CN Taizhou
+IAD US Ashburn
+IAH US Houston
+ICN KR Seoul
+IND US Indianapolis
+ISB PK Islamabad
+IST TR Istanbul
+ISU IQ Sulaymaniyah
+IXC IN Chandigarh
+JAI IN Jaipur
+JAX US Jacksonville
+JDO BR Juazeiro do Norte
+JED SA Jeddah
+JHB MY Johor Bahru
+JIB DJ Djibouti
+JNB ZA Johannesburg
+JOG ID Yogyakarta
+JOI BR Joinville
+JRG IN Sambalpur
+JXG CN Jiaxing
+KBP UA Kyiv
+KCH MY Kuching
+KEF IS Reykjavík
+KGL RW Kigali
+KHH TW Kaohsiung City
+KHI PK Karachi
+KHN CN Nanchang
+KIN JM Kingston
+KIV MD Chișinău
+KIX JP Osaka
+KMG CN Kunming
+KNU IN Kanpur
+KTM NP Kathmandu
+KUL MY Kuala Lumpur
+KWE CN Guiyang
+KWI KW Kuwait City
+LAD AO Luanda
+LAS US Las Vegas
+LAX US Los Angeles
+LCA CY Nicosia
+LED RU Saint Petersburg
+LHE PK Lahore
+LHR GB London
+LHW CN Lanzhou
+LIM PE Lima
+LIS PT Lisbon
+LJU SI Ljubljana
+LLK AZ Astara
+LLW MW Lilongwe
+LOS NG Lagos
+LPB BO La Paz
+LUH IN Ludhiana
+LUN ZM Lusaka
+LUX LU Luxembourg City
+LYA CN Luoyang
+LYS FR Lyon
+MAA IN Chennai
+MAD ES Madrid
+MAN GB Manchester
+MAO BR Manaus
+MBA KE Mombasa
+MCI US Kansas City
+MCT OM Muscat
+MDE CO Medellín
+MEL AU Melbourne
+MEM US Memphis
+MEX MX Mexico City
+MFM MO Macau
+MIA US Miami
+MLA MT Valletta
+MLE MV Male
+MLG ID Malang
+MNL PH Manila
+MPM MZ Maputo
+MRS FR Marseille
+MRU MU Port Louis
+MSP US Minneapolis
+MSQ BY Minsk
+MUC DE Munich
+MXP IT Milan
+NAG IN Nagpur
+NBO KE Nairobi
+NJF IQ Najaf
+NOU NC Noumea
+NQN AR Neuquen
+NQZ KZ Astana
+NRT JP Tokyo
+NVT BR Timbo
+OKA JP Naha
+OKC US Oklahoma City
+OMA US Omaha
+ORD US Chicago
+ORF US Norfolk
+ORN DZ Oran
+OSL NO Oslo
+OTP RO Bucharest
+OUA BF Ouagadougou
+PAT IN Patna
+PBH BT Thimphu
+PBM SR Paramaribo
+PDX US Portland
+PER AU Perth
+PHL US Philadelphia
+PHX US Phoenix
+PIT US Pittsburgh
+PKX CN Beijing
+PMO IT Palermo
+PMW BR Palmas
+PNH KH Phnom Penh
+PNQ IN Pune
+POA BR Porto Alegre
+POS TT Port of Spain
+PPT PF Tahiti
+PRG CZ Prague
+PRN XK Prishtine
+PTY PA Panama City
+QRO MX Queretaro
+QWJ BR Americana
+RAO BR Ribeirao Preto
+RDU US Durham
+REC BR Recife
+RIC US Richmond
+RIX LV Riga
+RUH SA Riyadh
+RUN RE Saint-Denis
+SAN US San Diego
+SAP HN San Pedro Sula
+SAT US San Antonio
+SCL CL Santiago
+SDQ DO Santo Domingo
+SEA US Seattle
+SFO US San Francisco
+SGN VN Ho Chi Minh City
+SHA CN Shanghai
+SIN SG Singapore
+SJC US San Jose
+SJK BR São José dos Campos
+SJO CR San José
+SJP BR São José do Rio Preto
+SJU PR San Juan
+SJW CN Hengshui
+SKG GR Thessaloniki
+SKP MK Skopje
+SLC US Salt Lake City
+SMF US Sacramento
+SOD BR Sorocaba
+SOF BG Sofia
+SSA BR Salvador
+STI DO Santiago de los Caballeros
+STL US St. Louis
+STR DE Stuttgart
+SUV FJ Suva
+SYD AU Sydney
+SZX CN Shenzhen
+TAO CN Qingdao
+TBS GE Tbilisi
+TEN CN Tongren
+TEZ IN Nagaon
+TGU HN Tegucigalpa
+TIA AL Tirana
+TLH US Tallahassee
+TLL EE Tallinn
+TLV IL Tel Aviv
+TNA CN Jinan
+TNR MG Antananarivo
+TPA US Tampa
+TPE TW Taipei
+TUN TN Tunis
+TXL DE Berlin
+TYN CN Yangquan
+UDI BR Uberlandia
+UDR IN Udaipur
+UIO EC Quito
+ULN MN Ulaanbaatar
+URT TH Surat Thani
+VCP BR Campinas
+VIE AT Vienna
+VIX BR Vitoria
+VNO LT Vilnius
+VTE LA Vientiane
+WAW PL Warsaw
+WDH NA Windhoek
+WLG NZ Wellington
+WRO PL Wroclaw
+WUH CN Wuhan
+XAP BR Chapeco
+XFN CN Xiangyang
+XIY CN Baoji
+XNH IQ Nasiriyah
+YHZ CA Halifax
+YUL CA Montréal
+YVR CA Vancouver
+YWG CA Winnipeg
+YXE CA Saskatoon
+YYC CA Calgary
+YYZ CA Toronto
+ZAG HR Zagreb
+ZDM PS Ramallah
+ZRH CH Zurich
+"""
+CC_RU = """
+AE ОАЭ
+AL Албания
+AM Армения
+AO Ангола
+AR Аргентина
+AT Австрия
+AU Австралия
+AZ Азербайджан
+BB Барбадос
+BD Бангладеш
+BE Бельгия
+BF Буркина-Фасо
+BG Болгария
+BH Бахрейн
+BN Бруней
+BO Боливия
+BR Бразилия
+BT Бутан
+BW Ботсвана
+BY Беларусь
+CA Канада
+CD ДР Конго
+CH Швейцария
+CI Кот-д’Ивуар
+CL Чили
+CM Камерун
+CN Китай
+CO Колумбия
+CR Коста-Рика
+CY Кипр
+CZ Чехия
+DE Германия
+DJ Джибути
+DK Дания
+DO Доминиканская Республика
+DZ Алжир
+EC Эквадор
+EE Эстония
+EG Египет
+ES Испания
+ET Эфиопия
+FI Финляндия
+FJ Фиджи
+FR Франция
+GB Великобритания
+GD Гренада
+GE Грузия
+GH Гана
+GR Греция
+GT Гватемала
+GU Гуам
+GY Гайана
+HK Гонконг
+HN Гондурас
+HR Хорватия
+HU Венгрия
+ID Индонезия
+IE Ирландия
+IL Израиль
+IN Индия
+IQ Ирак
+IS Исландия
+IT Италия
+JM Ямайка
+JO Иордания
+JP Япония
+KE Кения
+KG Киргизия
+KH Камбоджа
+KR Южная Корея
+KW Кувейт
+KZ Казахстан
+LA Лаос
+LB Ливан
+LK Шри-Ланка
+LT Литва
+LU Люксембург
+LV Латвия
+MD Молдова
+MG Мадагаскар
+MK Северная Македония
+MN Монголия
+MO Макао
+MT Мальта
+MU Маврикий
+MV Мальдивы
+MW Малави
+MX Мексика
+MY Малайзия
+MZ Мозамбик
+NA Намибия
+NC Новая Каледония
+NG Нигерия
+NL Нидерланды
+NO Норвегия
+NP Непал
+NZ Новая Зеландия
+OM Оман
+PA Панама
+PE Перу
+PF Французская Полинезия
+PH Филиппины
+PK Пакистан
+PL Польша
+PR Пуэрто-Рико
+PS Палестинские территории
+PT Португалия
+PY Парагвай
+QA Катар
+RE Реюньон
+RO Румыния
+RS Сербия
+RU Россия
+RW Руанда
+SA Саудовская Аравия
+SE Швеция
+SG Сингапур
+SI Словения
+SK Словакия
+SN Сенегал
+SR Суринам
+TH Таиланд
+TJ Таджикистан
+TN Тунис
+TR Турция
+TT Тринидад и Тобаго
+TW Тайвань
+TZ Танзания
+UA Украина
+UG Уганда
+US США
+VN Вьетнам
+XK Косово
+ZA ЮАР
+ZM Замбия
+ZW Зимбабве
+"""
+
+
+def _colos():
+    return [ln.split(" ", 2) for ln in CF_COLOS.strip().splitlines()]
+
+
+def _cc_ru():
+    return dict(ln.split(" ", 1) for ln in CC_RU.strip().splitlines())
+
+
+def _fold(s):
+    """Для поиска: регистр, ё/е и диакритика не важны (Düsseldorf = dusseldorf)."""
+    s = unicodedata.normalize("NFKD", str(s).lower().replace("ё", "е"))
+    return "".join(ch for ch in s if not unicodedata.combining(ch))
+
+
+def colo_countries():
+    """Страны с дата-центрами: [{cc, name, cities}] по алфавиту русских названий."""
+    ru, by = _cc_ru(), {}
+    for _, cc, city in _colos():
+        cities = by.setdefault(cc, [])
+        if city not in cities:
+            cities.append(city)
+    return sorted(({"cc": cc, "name": ru.get(cc, cc), "cities": sorted(v)} for cc, v in by.items()),
+                  key=lambda r: _fold(r["name"]))
+
+
+def cmd_colo(code):
+    """FRA → «Frankfurt<TAB>DE<TAB>Германия»; неизвестный код — пусто, код 1."""
+    code = code.strip().upper()
+    for c, cc, city in _colos():
+        if c == code:
+            print("%s\t%s\t%s" % (city, cc, _cc_ru().get(cc, cc)))
+            return
+    sys.exit(1)
+
+
+_TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                     ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
+                      "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+
+
+def colo_search(query, rows=None):
+    """Страны по запросу. Две буквы, совпавшие с кодом, — только эта страна;
+    иначе начало слова в названии или городе: «герм», «франкф» (кириллица
+    транслитом — города латиницей), «dussel». Пусто — все."""
+    rows = colo_countries() if rows is None else rows
+    q = _fold(query).strip()
+    if not q:
+        return rows
+    exact = [r for r in rows if r["cc"].lower() == q]
+    if exact:
+        return exact
+    qs = {q, "".join(_TRANSLIT.get(ch, ch) for ch in q)}
+    words = lambda t: re.split(r"[\s\-'.]+", _fold(t))
+    return [r for r in rows if any(w.startswith(x) for x in qs for t in [r["name"], *r["cities"]] for w in words(t))]
+
+
+def cmd_colo_find(*words):
+    """Страны по запросу — «DE<TAB>Германия» построчно (меню awg2)."""
+    if not " ".join(words).strip():
+        return
+    for r in colo_search(" ".join(words)):
+        print("%s\t%s" % (r["cc"], r["name"]))
+
+
+def cmd_colo_countries(*words):
+    """Страны с дата-центрами (по запросу — найденные) в JSON: бот и панель."""
+    print(json.dumps(colo_search(" ".join(words)), ensure_ascii=False))
+
+
 def cmd_tg_targets(conf, admins_json):
     """Кому слать уведомления от таймеров: токен, прокси бота и ID
     владельцев (ADMIN_ID, у старых ботов ADMIN_CHAT_ID) и приглашённых
@@ -24024,6 +24719,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
+    "colo": cmd_colo, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():
@@ -24043,5 +24739,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=d9066763b4dcac1e
+_BUILD_SUM=782d3a7fec1db477
 main "$@"

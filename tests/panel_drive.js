@@ -255,6 +255,10 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     await step("обфускатор не установлен", async () => {
       await nav("/wgobf", "button:has-text('Установить')");
       await page.waitForSelector("text=STUN · видеозвонок");
+      // DNS клиентов — списком: те же семь, что при создании сервера, без Яндекса
+      const opts = await page.$$eval("select[data-name=wgobf-dns] option", (o) => o.map((x) => x.textContent));
+      if (opts.length !== 7 || !opts.some((t) => t.startsWith("DNS4EU")) || !opts.some((t) => t.startsWith("OpenDNS"))
+        || opts.some((t) => /Яндекс/.test(t))) throw new Error("DNS обфускатора: " + opts.join(" | "));
       await shot("14-wgobf-install");
     });
     await step("сервер после создания", async () => {

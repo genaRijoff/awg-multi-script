@@ -211,6 +211,21 @@ chk("do_install определяет ОС до проверки", out.find("os_d
 # Мастер создания сервера: регион — выбором 1/2, Enter и Ctrl+D — Европа / мир
 picked = [bash('_choose_region; echo "R=$S_REGION"', stdin=s)[1].strip().splitlines()[-1] for s in ("2\n", "\n", "")]
 chk("регион сервера: 2 — Россия, Enter и Ctrl+D — мир", picked == ["R=ru", "R=world", "R=world"], picked)
+# DNS клиентов: без Яндекса; DNS4EU и OpenDNS — номером, Enter — Cloudflare, последний пункт — вручную
+menu = bash("_choose_dns", stdin="\n")[1]
+got = [bash('_choose_dns; echo "D=$S_DNS"', stdin=s)[1].strip().splitlines()[-1]
+       for s in ("\n", "4\n", "5\n", "8\n9.9.9.9, 1.1.1.1\n", "8\n\n")]
+chk("DNS клиентов: без Яндекса; Enter — Cloudflare, 4 — DNS4EU, 5 — OpenDNS, 8 — вручную (пусто — Cloudflare)",
+    "Яндекс" not in menu and "77.88" not in menu and "DNS4EU" in menu and "AdGuard" in menu
+    and got == ["D=1.1.1.1, 1.0.0.1", "D=86.54.11.1, 86.54.11.13", "D=208.67.222.222, 208.67.220.220",
+                "D=9.9.9.9, 1.1.1.1", "D=1.1.1.1, 1.0.0.1"], [menu, got])
+JSDNS = open(os.path.join(HERE, "..", "awg_bot", "awgbot", "webapp", "app.js"), encoding="utf-8").read()
+PYDNS = open(os.path.join(HERE, "..", "awg_bot", "awgbot", "ui.py"), encoding="utf-8").read()
+sh_dns = [x.split("|", 1)[1] for x in bash('printf "%s\\n" "${CLIENT_DNS[@]}"')[1].strip().splitlines()]
+js_dns = re.findall(r'\["[^"]+", "([0-9., ]+)"\]', JSDNS[JSDNS.index("const DNS = "):JSDNS.index("];", JSDNS.index("const DNS = "))])
+py_dns = re.findall(r'\("[^"]+", "([0-9., ]+)"\)', PYDNS[PYDNS.index("CLIENT_DNS = "):PYDNS.index("]", PYDNS.index("CLIENT_DNS = "))])
+chk("DNS клиентов: один и тот же список в awg2, боте и панели", sh_dns == js_dns == py_dns and len(sh_dns) == 7,
+    [sh_dns, js_dns, py_dns])
 rc, out, _ = bash('S_NET=""; _choose_net; echo "N=$S_NET"', stdin="2\n\n")
 chk("подсеть вручную: пустой ввод — случайная, мастер не обрывается",
     rc == 0 and re.search(r"N=10\.\d+\.\d+\.0/24$", out.strip()), out)

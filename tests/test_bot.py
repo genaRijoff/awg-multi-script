@@ -544,8 +544,11 @@ async def run():
         and "srv:w:proto=3.1" not in [d for _, d in buttons], [text, buttons])
     text, buttons = screen(await press("srv:wr"))
     chk("возврат в мастер — тот же шаг с прежними ответами", "Версия протокола" in text, text)
-    for step in ("proto=2.0", "dns=0"):
-        await press(f"srv:w:{step}")
+    text, buttons = screen(await press("srv:w:proto=2.0"))
+    chk("мастер: DNS клиентов — без Яндекса, с DNS4EU и OpenDNS, и «Вручную»",
+        "Яндекс" not in text and "<code>86.54.11.1, 86.54.11.13</code>" in text and "208.67.222.222" in text
+        and "DNS4EU" in [t for t, _ in buttons] and "Вручную…" in [t for t, _ in buttons], [text, buttons])
+    await press("srv:w:dns=0")
     await press("srv:w:mtu=ask")
     text, _ = screen(await say("²"))
     chk("мастер: не-ASCII MTU — повторный вопрос, не исключение", "MTU — число 1280-1500" in text, text)

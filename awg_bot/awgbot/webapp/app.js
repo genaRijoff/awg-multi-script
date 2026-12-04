@@ -3466,8 +3466,10 @@ route(/^\/bulk$/, async (ctx) => {
 
 // ── Сервер ────────────────────────────────────────────────
 const PROFILES = { lite: "AmneziaVPN", pro: "Мощный", standard: "Standard" };
-const DNS = [["Cloudflare", "1.1.1.1, 1.0.0.1"], ["Google", "8.8.8.8, 8.8.4.4"],
-  ["Quad9", "9.9.9.9, 149.112.112.112"], ["Яндекс", "77.88.8.8, 77.88.8.1"]];
+// DNS в конфигах клиентов — тот же список, что CLIENT_DNS в awg2 и в боте; первый — по умолчанию
+const DNS = [["Cloudflare", "1.1.1.1, 1.0.0.1"], ["Google", "8.8.8.8, 8.8.4.4"], ["Quad9", "9.9.9.9, 149.112.112.112"],
+  ["DNS4EU", "86.54.11.1, 86.54.11.13"], ["OpenDNS", "208.67.222.222, 208.67.220.220"],
+  ["AdGuard", "94.140.14.14, 94.140.15.15"], ["Control D", "76.76.2.0, 76.76.10.0"]];
 
 route(/^\/server$/, async (ctx) => {
   const [r, amz] = await Promise.all([callR(["server", "info"]), call("amnezia", "status").catch(() => null)]);
@@ -5525,7 +5527,6 @@ route(/^\/update$/, async (ctx) => {
 });
 
 // ── WG + обфускатор ───────────────────────────────────────
-const WGOBF_DNS = [["Cloudflare", "1.1.1.1, 1.0.0.1"], ["Google", "8.8.8.8, 8.8.4.4"], ["Quad9", "9.9.9.9, 149.112.112.112"]];
 const wgobfOnline = (c) => c.ago != null && c.ago < 180;
 const wgobfPresetLabel = (p) => (p === "main" ? "основной" : p);
 const WGOBF_MASKS = [["MEDIA", "MEDIA · видеопоток"], ["STUN", "STUN · звонок"], ["NONE", "NONE · XOR"]];
@@ -5538,12 +5539,15 @@ function wgobfInstall(ctx, d) {
   const f = { masking: "STUN", clean: false, dns: 0 };
   const port = h("input", { type: "number", min: 443, max: 65535, placeholder: "случайный" });
   const name = h("input", { placeholder: "client1", maxlength: 32, autocapitalize: "off", autocomplete: "off" });
+  // DNS — списком: вариантов больше, чем влезает переключателем
+  const dnsSel = h("select", { "aria-label": "DNS клиентов", "data-name": "wgobf-dns", onchange: () => { f.dns = +dnsSel.value; } },
+    DNS.map(([l, ips], i) => h("option", { value: i }, `${l} — ${ips}`)));
   const box = h("div");
   const draw = () => box.replaceChildren(
     h("label", {}, "Маскировка у клиентов"),
     segText([["STUN", "STUN · видеозвонок"], ["NONE", "NONE · только XOR"]], f.masking, (v) => { f.masking = v; draw(); }),
     h("label", {}, "DNS клиентов"),
-    segText(WGOBF_DNS.map(([l], i) => [i, l]), f.dns, (v) => { f.dns = v; draw(); }),
+    dnsSel,
     h("label", {}, "UDP-порт обфускатора — 443 или 1024-65535"), port,
     h("label", {}, "Имя первого клиента"), name,
     h("div", { style: "margin-top:10px" }, switchRow("Чистый WG", "пускать и обычный WireGuard без обфускатора (iOS) — его DPI видит",
@@ -5560,7 +5564,7 @@ function wgobfInstall(ctx, d) {
       if (p && !awgPortOk(p)) return fail(new Error("Порт — 443 или число 1024-65535"));
       if (!/^[A-Za-z0-9_-]{1,32}$/.test(n)) return fail(new Error("Имя: латиница, цифры, _ и -, до 32"));
       const args = ["wgobf", "install", `masking=${f.masking}`, `clean=${f.clean ? 1 : 0}`, `client=${n}`,
-        `dns=${WGOBF_DNS[f.dns][1]}`, ...(p ? [`port=${+p}`] : [])];
+        `dns=${DNS[f.dns][1]}`, ...(p ? [`port=${+p}`] : [])];
       return runJob(ctx, "Установка WG + обфускатор", args, () =>
         btn(`📄 Комплект ${n}`, () => go(`/wgobf/client/${encodeURIComponent(n)}`), "btn-primary btn-block"));
     }, "btn-primary btn-block"));

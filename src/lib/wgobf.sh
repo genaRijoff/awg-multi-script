@@ -1526,11 +1526,7 @@ wgobf_install() {
   echo -e "  ${D}Клиенты без обфускатора (iOS) могут подключаться обычным WireGuard —${N}"
   echo -e "  ${D}но такой трафик DPI видит как WireGuard.${N}"
   clean=0; ask_yes "  Пускать клиентов без обфускатора? [y/N]: " n && clean=1
-  echo -e "  ${C}1)${N} Cloudflare"
-  echo -e "  ${C}2)${N} Google"
-  echo -e "  ${C}3)${N} Quad9"
-  read_choice c "${C}  DNS клиентов [1-3] (Enter = 1): ${N}" 1 3 1
-  case "$c" in 2) dns="8.8.8.8, 8.8.4.4" ;; 3) dns="9.9.9.9, 149.112.112.112" ;; *) dns="1.1.1.1, 1.0.0.1" ;; esac
+  _pick_client_dns dns
   read_line first "${C}  Имя первого клиента (Enter = client1): ${N}"
   first="${first// /}"
   wgobf_install_opts "endpoint=$ep" ${port:+"port=$port"} "masking=$mask" "clean=$clean" "dns=$dns" "client=${first:-client1}" \
