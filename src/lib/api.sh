@@ -398,7 +398,8 @@ _api_client() {
       [[ -n "${1:-}" ]] || { _api_usage "client mimicry ИМЯ none|server|профиль[:уровень[:домен[:бюджет]]]"; return; }
       client_set_mimicry "$name" "$1" || return 1
       f=$(client_file "$name")
-      { _kv name "$name"; _kv file "$f"; _kv text:f "$f"; } | api_obj ;;
+      { _kv name "$name"; _kv file "$f"; _kv mimicry "$(mimicry_tag)"; _kv packets:n "${#I_LINES[@]}"
+        _kv text:f "$f"; } | api_obj ;;
     expire)
       [[ -n "${1:-}" ]] || { _api_usage "client expire ИМЯ unix-время|+30d|+12h|дата"; return; }
       client_expire_set "$name" "$(_api_ts "$1")" ;;
@@ -427,12 +428,15 @@ _api_client() {
   esac
 }
 
+# chain — сколько пакетов войдёт в цепочку: крупный QUIC под предел длины
+# I1-I5 влезает один, и «цепочка» из него — тот же I1.
 _api_mimicry() {
   local i id label hint
   for i in "${MIMICRY_INFO[@]}"; do
     IFS='|' read -r id label hint <<< "$i"
-    printf '%s\t%s\t%s\t%s\n' "$id" "$label" "$hint" "$(_profile_needs_domain "$id" && echo 1 || echo 0)"
-  done | api_rows id label hint domain:b
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$label" "$hint" "$(_profile_needs_domain "$id" && echo 1 || echo 0)" \
+      "$(_cps_fit "$(cps_default_budget "$id")" "$(_cps_pkt_len "$id")")"
+  done | api_rows id label hint domain:b chain:n
 }
 
 # ── Трафик по дням ────────────────────────────────────────
@@ -1338,7 +1342,8 @@ _api_job_start() {
   if _api_wants_stdin "$@"; then _api_stdin; cp "$API_IN" "$dir/stdin"; fi
   : > "$dir/log"
   unit=$(_api_job_unit "$id")
-  { _kv id "$id"; _kv cmd "$*"; _kv started:n "$(date +%s)"; _kv unit "$unit"; } | py json-kv > "$dir/meta.json"
+  { _kv id "$id"; _kv cmd "$*"; _kv started:n "$(date +%s)"; _kv unit "$unit"
+    _kv cancel:b "$(_b _api_job_cancellable "$@")"; } | py json-kv > "$dir/meta.json"
   [[ -n "${AWG2_UPDATE_CHANNEL:-}" ]] && envs+=("--setenv=AWG2_UPDATE_CHANNEL=$AWG2_UPDATE_CHANNEL")
   if command -v systemd-run &>/dev/null \
      && systemd-run --unit="$unit" --collect --quiet --description="awg2: $*" ${envs[@]+"${envs[@]}"} \
@@ -1349,8 +1354,45 @@ _api_job_start() {
     setsid "$API_SELF" api job run "$id" </dev/null &>/dev/null 8>&- &
     echo "$!" > "$dir/pid"
   fi
-  { _kv id "$id"; _kv unit "$unit"; } | api_obj
+  { _kv id "$id"; _kv unit "$unit"; _kv cancel:b "$(_b _api_job_cancellable "$@")"; } | api_obj
   ok "Задача $id: $*"
+}
+
+# Задачи, которые можно прервать без вреда: поиск и диагностика ничего не
+# меняют, пока ищут (найденное применяется одним коротким шагом в конце).
+# Установку, обновление, сборку модуля посреди работы не рвём.
+_api_job_cancellable() {
+  case "${1:-} ${2:-}" in
+    "warp endpoint"|"warp obfs"|"diag domains"|"diag sniff"|"xray diag") return 0 ;;
+  esac
+  return 1
+}
+
+# Отменить задачу: весь её процесс с детьми (warpscout, tcpdump) — юнит
+# systemd или группа процессов setsid. Итог — «Отменено», если она не
+# успела закончиться сама.
+_api_job_stop() {
+  local id="$1" dir="$API_JOBS/$1" args=() pid i
+  [[ "$id" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ && -d "$dir" ]] || { err "Задачи ${id:-?} нет"; return 1; }
+  [[ -f "$dir/result.json" ]] || ! _api_job_active "$id" || {
+    mapfile -d '' -t args < "$dir/cmd" 2>/dev/null
+    _api_job_cancellable ${args[@]+"${args[@]}"} || { err "Эту задачу не прервать без вреда — дождись конца"; return 1; }
+    if [[ -f "$dir/pid" ]]; then
+      pid=$(cat "$dir/pid")
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    else
+      systemctl stop "$(_api_job_unit "$id")" 2>/dev/null
+    fi
+    for i in 1 2 3 4 5 6 7 8 9 10; do _api_job_active "$id" || break; sleep 0.5; done
+    _api_job_active "$id" && [[ -f "$dir/pid" ]] && kill -KILL -- "-$pid" 2>/dev/null
+    if [[ ! -f "$dir/result.json" ]]; then
+      echo "  ▲ Отменено" >> "$dir/log"
+      printf '%s\n' '{"ok": false, "rc": 130, "data": null, "log": "", "error": "Отменено"}' | write_file "$dir/result.json" 600
+    fi
+    ok "Задача $id отменена"
+    return 0
+  }
+  info "Задача $id уже закончилась"
 }
 
 _api_job_active() {  # id → 0, если задача ещё выполняется
@@ -1379,7 +1421,8 @@ _api_job() {
         [[ -f "$API_JOBS/$d/result.json" ]] || ! _api_job_active "$d" || active+=("$d")
       done
       py api-jobs "$API_JOBS" ${active[@]+"${active[@]}"} > "$API_DATA" ;;
-    *) _api_usage "job start КОМАНДА...|status ID [СМЕЩЕНИЕ]|list" ;;
+    stop) _api_job_stop "$id" ;;
+    *) _api_usage "job start КОМАНДА...|status ID [СМЕЩЕНИЕ]|list|stop ID" ;;
   esac
 }
 

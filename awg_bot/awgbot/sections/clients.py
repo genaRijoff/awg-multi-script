@@ -948,7 +948,9 @@ async def _mim_set(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
     if not r.ok:
         await ui.render(cb, ui.fail(r, "Мимикрия"), ui.kb(ui.back(act.data("v", name))))
         return
-    await ui.render(cb, f"✅ Мимикрия <b>{esc(name)}</b> обновлена — новый конфиг ниже, "
+    n = r.data.get("packets") if isinstance(r.data, dict) else None
+    got = "" if not isinstance(n, int) or not n else " (только I1)" if n == 1 else f" (I1-I{n})"
+    await ui.render(cb, f"✅ Мимикрия <b>{esc(name)}</b> обновлена{got} — новый конфиг ниже, "
                         "старый больше не подключится.",
                     ui.kb(ui.back(act.data("v", name), "◀️ К клиенту")))
     await send_config(cb.bot, ui.chat_of(cb).chat.id, name)  # type: ignore[arg-type]

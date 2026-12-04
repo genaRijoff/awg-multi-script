@@ -1089,6 +1089,10 @@ rows = api("tunnels", "clients", "warp").get("data") or []
 chk("выбор клиентов туннеля", [c["name"] for c in rows if c["on"]] == ["alice"], rows)
 r = api("mimicry")
 chk("api mimicry", r.get("ok") and len(r["data"]) == 9 and r["data"][0]["id"] == "quic" and r["data"][0]["domain"], r)
+chain = {p["id"]: p.get("chain") for p in r.get("data") or []}
+chk("api mimicry: сколько пакетов войдёт в цепочку — у QUIC один, у DNS пять",
+    chain.get("quic") == 1 and chain.get("curl_quic") == 1 and chain.get("dns") == 5 and chain.get("ntp") == 5
+    and all(isinstance(v, int) and 1 <= v <= 5 for v in chain.values()), chain)
 r = api("cascade", "add", "udp", "4443", "5.6.7.8", "443", "тест")
 rule = next((x for x in api("cascade", "list").get("data") or [] if x["in"] == 4443), {})
 chk("api cascade add/list", r.get("ok") and rule.get("out") == 443 and rule.get("proto") == "udp"
@@ -1757,6 +1761,63 @@ for _ in range(60):
         break
     time.sleep(0.5)
 chk("ошибка задачи в итоге", st.get("state") == "done" and st.get("ok") is False and st.get("rc") == 2, st)
+chk("задача диагностики DPI — не прерываемая (cancel=false в ответе старта)", r["data"].get("cancel") is False, r)
+rc, out, _ = bash('for c in "warp obfs EE" "warp endpoint" "diag sniff alice" "update install" "module build" "warp"; do '
+                  '_api_job_cancellable $c && echo "$c=1" || echo "$c=0"; done')
+chk("прерывать можно только поиск и диагностику", out.split("\n")[:6] == [
+    "warp obfs EE=1", "warp endpoint=1", "diag sniff alice=1", "update install=0", "module build=0", "warp=0"], out)
+# Отмена: прерываемая задача — весь её процесс с детьми, итог «Отменено»; установка — нет
+SD = bash('echo "$STATE_DIR"')[1].strip()
+
+
+def fake_job(jid, *cmd):
+    d = os.path.join(SD, "jobs", jid)
+    os.makedirs(d)
+    with open(os.path.join(d, "cmd"), "wb") as f:
+        f.write(b"".join(c.encode() + b"\0" for c in cmd))
+    open(os.path.join(d, "log"), "w").close()
+    p = subprocess.Popen(["bash", "-c", f'sleep 61 & echo $! > "{d}/child"; exec -a "awg2 api job run {jid}" sleep 60'],
+                         start_new_session=True)
+    with open(os.path.join(d, "pid"), "w") as f:
+        f.write(str(p.pid))
+    for _ in range(50):
+        if os.path.exists(os.path.join(d, "child")) and "job run" in open(f"/proc/{p.pid}/cmdline").read():
+            break
+        time.sleep(0.1)
+    return p, d
+
+
+p, d = fake_job("20261204-120000-0a0a", "warp", "obfs", "EE")
+child = int(open(os.path.join(d, "child")).read())
+r = api("job", "stop", "20261204-120000-0a0a")
+gone = p.wait(timeout=10) is not None
+
+
+def dead(pid):
+    # Убитый внук без родителя в контейнере остаётся зомби, пока его не приберут
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] in ("Z", "X")
+    except OSError:
+        return True
+
+
+for _ in range(20):
+    if dead(child):
+        break
+    time.sleep(0.1)
+st = api("job", "status", "20261204-120000-0a0a").get("data") or {}
+chk("job stop: поиск WARP прерван вместе с детьми, итог — «Отменено», в журнале — тоже",
+    r.get("ok") and gone and dead(child) and st.get("state") == "done" and st.get("ok") is False
+    and st.get("error") == "Отменено" and "Отменено" in st.get("log", ""), [r, st])
+p, d = fake_job("20261204-120001-0b0b", "update", "install")
+r = api("job", "stop", "20261204-120001-0b0b")
+alive = p.poll() is None
+os.killpg(p.pid, 9)
+p.wait()
+chk("job stop: обновление не прерывается — отказ, процесс жив", r.get("ok") is False and "не прервать" in r.get("error", "")
+    and alive, r)
+r = api("job", "stop", "20261204-120000-0a0a")
+chk("job stop закончившейся — не ошибка, итог прежний", r.get("ok") and "уже закончилась" in r.get("log", ""), r)
 
 print("Бэкап")
 r = api("backup", "create")
@@ -2415,6 +2476,11 @@ reset_calls()
 rc, out, _ = bash(UC + BOT_ON + 'CH_BOT=3.4.70 update_peek >/dev/null; cat "$UPDATE_CACHE.bot" 2>/dev/null; rm -f "$UPDATE_CACHE.bot"')
 chk("проверка канала (update_peek) заодно узнаёт версию бота", out.startswith("3.4.70 "), [out, calls()])
 
+rc, out, _ = bash('update_channel_init; curl() { echo "curl $*" >> "$CALLS"; : > "${@: -1}"; }; '
+                  ': > "$CALLS"; _update_download "$STATE_DIR/dl.sh"; echo "rc=$?"; cat "$CALLS"')
+chk("скачивание обновления вне терминала (задача бота и панели) — без шкалы curl «####»",
+    "rc=0" in out and "curl -fL" in out and "--progress-bar" not in out and " -sS " in out, out)
+
 print("Мимикрия как у сервера")
 with open(conf, "w") as f:
     f.write(OLD20.replace("# AWG_MIMICRY=quic", "# AWG_MIMICRY=dns\n# AWG_MIMICRY_DOMAIN=example.com\n# AWG_OBF_LEVEL=2"))
@@ -2426,6 +2492,12 @@ api("client", "add", "m_srv3", "mimicry=server:3")
 chk("«как у сервера» — уровень сервера (только I1)", i_lines("m_srv") == ["I1"], i_lines("m_srv"))
 chk("«как у сервера» с уровнем 3 — цепочка того же профиля", i_lines("m_srv3") == ["I1", "I2", "I3", "I4", "I5"],
     i_lines("m_srv3"))
+r = api("client", "mimicry", "m_srv", "server:3")
+chk("смена мимикрии клиента на цепочку: пять пакетов, профиль и число — в ответе",
+    r.get("ok") and i_lines("m_srv") == ["I1", "I2", "I3", "I4", "I5"] and r["data"].get("packets") == 5
+    and r["data"].get("mimicry") == "dns", [r, i_lines("m_srv")])
+r = api("client", "mimicry", "m_srv", "server:2")
+chk("и обратно на только I1", r.get("ok") and i_lines("m_srv") == ["I1"] and r["data"].get("packets") == 1, r)
 
 print("Ядро без модуля")
 KG = ('MOD_SRC_DIR="$STATE_DIR/modsrc"; mkdir -p "$MOD_SRC_DIR"; dkms() { :; }; uname() { echo 6.8.0-100-generic; }; '
@@ -4394,6 +4466,21 @@ chk("сервер сброшен, других VPN нет, доступ «тол
     out.split()[-2:] == ["vpn", "198.51.100.0/24"] and "снаружи она закрыта" in out
     and open(WNETS).read().split() == [] and ipset_set("awg2-web") == [] and len(webacl()) == 1,
     [out, err, open(WNETS).read()])
+# Журнал сроков прежнего сервера — в .prev, пометки «предупреждён за час» — прочь:
+# в «Сроках клиентов» и событиях обзора нового сервера старых клиентов нет
+shutil.copy(os.path.join(ROOT, "etc/amnezia/amneziawg/awg0.conf"), os.path.join(SRV, "awg0.conf"))
+os.makedirs(os.path.join(SRV, "exp"), exist_ok=True)
+open(os.path.join(SRV, "exp", "warn1h_OLD_"), "w").close()
+with open(os.path.join(SRV, "exp.log"), "w") as f:
+    f.write("2026-01-01 10:00:00 expired: oldone (было 2025-12-31)\n")
+rc, out, err = bash(WACC + SRVPRE + f'EXPIRE_LOG="{SRV}/exp.log"; server_reset >/dev/null; '
+                    'ls "$EXPIRE_STATE_DIR"; echo "[$(cat "$EXPIRE_LOG" 2>/dev/null)]"; cat "$EXPIRE_LOG.prev"')
+chk("сброс сервера: журнал сроков — в .prev, пометки предупреждений — прочь",
+    out.splitlines() == ["[]", "2026-01-01 10:00:00 expired: oldone (было 2025-12-31)"], [out, err])
+rc, out, err = bash(f'EXPIRE_LOG="{SRV}/exp.log"; echo "2026-02-01 10:00:00 limit: x (y)" > "$EXPIRE_LOG"; '
+                    'server_write() { return 1; }; server_create; echo "[$(cat "$EXPIRE_LOG" 2>/dev/null)]"; cat "$EXPIRE_LOG.prev"')
+chk("создание сервера тоже начинает журнал сроков заново", out.splitlines() == ["[]", "2026-02-01 10:00:00 limit: x (y)"],
+    [out, err])
 rc, out, err = bash(WACC + 'web_vpn_changed; web_conf_get WEB_ACCESS')
 chk("VPN снова есть (новый сервер) — «только через VPN» открывается через него сам, без предупреждения",
     out.split()[-1:] == ["vpn"] and "закрыта" not in out and open(WNETS).read().split() == VPN
@@ -4808,9 +4895,10 @@ esac
 echo "$PWD" > "$WS/cwd"; : > warpscout-report-1.txt
 printf '%s\n' "$*" >> "$WS/args"; printf '%q ' "$@" >> "$WS/argv"; echo >> "$WS/argv"
 n=$(( $(cat "$WS/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$WS/n"
-conf="" rep="" gen="" target="" jc=6 jmin=10 jmax=50 i1='<b 0xc2default>' prev=""
+conf="" rep="" gen="" target="" cc="" jc=6 jmin=10 jmax=50 i1='<b 0xc2default>' prev="" json=0
+[[ " $* " == *" -json "* ]] && json=1
 for a in "$@"; do
-  case "$prev" in -conf) conf="$a" ;; -o) rep="$a" ;; -gen-i1) gen="$a" ;; -target) target="$a" ;;
+  case "$prev" in -conf) conf="$a" ;; -o) rep="$a" ;; -gen-i1) gen="$a" ;; -target) target="$a" ;; -country) cc="$a" ;;
     -jc) jc="$a" ;; -jmin) jmin="$a" ;; -jmax) jmax="$a" ;; -i1) i1="$a" ;; esac
   prev="$a"
 done
@@ -4835,6 +4923,14 @@ case "$WS_MODE" in
       exit 0
     fi
     [[ -z "$gen" && "$jc" == 5 ]] && found 188.114.99.5:2408 || echo "no working endpoints found" ;;
+  # Отсюда узлы — только в Нидерландах и Германии (Таллин DPI рвёт — не в счёт);
+  # colonone — с quic и dns узлов нет нигде, со stun — в Нидерландах
+  colo|colonone)
+    nodes='{"endpoints":[{"node":"AMS","node_country":"NL"},{"node":"FRA","node_country":"DE"}],"torn_down":[{"node":"TLL"}]}'
+    [[ "$WS_MODE" == colonone && "$gen" != stun ]] && nodes='{"endpoints":[],"torn_down":[]}'
+    if (( json )); then echo "$nodes"; exit 0; fi
+    [[ "$nodes" == *'"AMS"'* && ( -z "$cc" || "$cc" == NL || "$cc" == DE ) ]] && { found 188.114.96.30:2408; exit 0; }
+    echo "error: no endpoints left after filters" >&2; exit 1 ;;
   list)
     [[ -n "$rep" ]] && printf 'ENDPOINT\n162.159.192.9:4500\n188.114.96.1:2408\n' > "$rep"
     [[ -n "$conf" && "$target" == 162.159.192.9 ]] && found 162.159.192.9:4500 ;;
@@ -4938,6 +5034,33 @@ chk("«Подобрать обфускацию»: quic и dns мимо, stun п�
     "rc=0" in out and "«quic» — рабочих узлов нет" in out and "Подошёл первый пакет «stun»" in out
     and "I1 = <b 0xstun|&>" in conf and "Endpoint = 162.159.192.77:2408" in conf and len(gens) == 3
     and all(" -P " in g for g in gens), [out, gens])
+# Страна, до которой с этого сервера WARP не доходит: не перебор на 15 минут, а
+# сразу — где узлы есть (скан без страны, -json)
+rc, out, _ = ws("colo", "warp_obfs_find EE")
+scans = wsf("args").splitlines()
+chk("подбор обфускации в стране без узлов: один скан без страны, сразу отказ со списком стран, профиль прежний",
+    "rc=1" in out and "В стране Эстония (EE) узлов WARP с этого сервера нет" in out
+    and "доходит до: Нидерланды (NL), Германия (DE)" in out and "Эстония" not in out.split("доходит до:")[1].split("\n")[0]
+    and len(scans) == 1 and "-json" in scans[0] and "-country" not in scans[0] and "find-junk" not in wsf("args")
+    and "Endpoint = 1.2.3.4:2408" in out.split("===")[-1], [out, scans])
+rc, out, _ = ws("colo", "warp_obfs_find nl")
+scans = wsf("args").splitlines()
+chk("страна достижима — скан со страной, узел в профиле",
+    "rc=0" in out and "Endpoint = 188.114.96.30:2408" in out and len(scans) == 2 and "-country NL" in scans[1]
+    and "-conf" in scans[1], [out, scans])
+rc, out, _ = ws("colonone", "warp_obfs_find NL")
+scans = wsf("args").splitlines()
+chk("с quic и dns узлов нет нигде — без скана со страной, дальше; stun — узел в NL",
+    "rc=0" in out and "«quic» — рабочих узлов нет" in out and "Подошёл первый пакет «stun»" in out
+    and len(scans) == 4 and sum("-country" in s for s in scans) == 1, [out, scans])
+rc, out, _ = ws("colo", "warp_endpoint_best ee")
+scans = wsf("args").splitlines()
+chk("поиск узла в стране без узлов: после пустого скана — проверка стран и отказ, без второго скана",
+    "rc=1" in out and "узлов WARP с этого сервера нет" in out and "Германия (DE)" in out and len(scans) == 2
+    and "-json" in scans[1], [out, scans])
+rc, out, _ = ws("gen", "warp_obfs_find de")
+chk("сборка без -json (вывод не разобран) — со страной как раньше: скан со страной по каждому пакету",
+    "rc=0" in out and "Подошёл первый пакет «stun»" in out and "-country DE" in wsf("args"), [out, wsf("args")])
 rc, out, _ = ws("junk", "warp_obfs_find")
 conf = out.split("===")[-1]
 chk("готовые первые пакеты не прошли — перебор find-junk: его набор и узел — в профиле",

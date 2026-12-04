@@ -318,6 +318,16 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     await page.click(".topo svg .node[data-c=alice]");
     await page.waitForURL(/#\/client\/alice$/);
   });
+  await step("обзор: события — только нынешних клиентов (удалённый остаётся в журнале)", async () => {
+    const logf = sandboxRoot + "/expire.log", was = fs.existsSync(logf) ? fs.readFileSync(logf, "utf8") : null;
+    fs.writeFileSync(logf, "2026-01-01 10:00:00 expired: ghost (было 2025-12-31)\n2026-01-02 10:00:00 limit90: alice (5 ГБ)\n");
+    try {
+      await nav("/", ".head h1");
+      await page.waitForSelector(".feed .ev");
+      const t = await page.textContent(".feed");
+      if (!/alice/.test(t) || /ghost/.test(t)) throw new Error("события: " + t);
+    } finally { if (was === null) fs.unlinkSync(logf); else fs.writeFileSync(logf, was); }
+  });
   await step("список", async () => { await nav("/clients", "[data-name]"); await page.waitForSelector(".head h1 >> text=Клиенты"); await shot("02-clients"); });
   await step("поиск", async () => {
     await page.fill("input[type=search]", "анн");
@@ -552,6 +562,17 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
   await step("мимикрия", async () => {
     await nav("/client/alice/mimicry", ".item");
     await page.waitForSelector(".item:has-text('Как у сервера') .sub");
+    // Крупный QUIC в цепочку не влезает: при «Цепочке» так и сказано, у DNS и при «Только I1» — нет
+    await page.click(".chip >> text=Цепочка I1-I5");
+    const w = await page.textContent("[data-name=mim-quic] .sub.warn").catch(() => "");
+    if (!/только I1/.test(w) || await page.$("[data-name=mim-dns] .sub.warn")) throw new Error("цепочка QUIC: " + w);
+    await page.click(".chip >> text=Только I1");
+    if (await page.$("[data-name=mim-quic] .sub.warn")) throw new Error("предупреждение при «Только I1»");
+    const gap = await page.evaluate(() => {
+      const card = document.querySelector("[data-name=mim-quic]").closest(".card"), ch = card.previousElementSibling;
+      return ch && ch.matches(".chips") ? Math.round(card.getBoundingClientRect().top - ch.getBoundingClientRect().bottom) : -1;
+    });
+    if (gap < 10) throw new Error("чипы уровня впритык к списку: " + gap);
     await shot("09-mimicry");
   });
   await step("удалить клиента: возврат к списку, первое «Назад» уводит с него", async () => {
@@ -1595,7 +1616,8 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
   await step("диагностика", async () => { await nav("/diag", "text=Система"); await shot("40-diag"); });
   await step("домены мимикрии", async () => {
     await page.click("text=Домены мимикрии: мир");
-    await page.waitForSelector("button:has-text('Назад')", { timeout: 90000 });
+    await page.waitForFunction(() => /готово|ошибка/.test((document.querySelector("#app .jobhead .pill") || {}).textContent || ""),
+      null, { timeout: 90000 });
     await shot("41-domains");
   });
   await step("задача: связь пропала — «нет связи», «Повторить проверку» доводит до итога", async () => {
@@ -1623,6 +1645,43 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
       await page.waitForSelector("text=Endpoint");
       await page.waitForSelector(".toast >> text=/Домены мимикрии \\(мир\\): (готово|ошибка)/", { timeout: 90000 });
     } finally { await page.unroute(/\/api\/job\/status$/); }
+  });
+  await step("задача идёт: «Отменить» (у поиска) и «Назад»; итог «отменено»", async () => {
+    await nav("/diag", "text=Система");
+    // Ответы задачи подменены: отмену на сервере проверяет тест awg2 (job stop)
+    let stopped = false, cancel = true;
+    const json = (r, body) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    await page.route(/\/api\/job$/, (r) => json(r, { ok: true, data: { id: "20261204-000000-abcd", cancel } }));
+    await page.route(/\/api\/job\/status$/, (r) => json(r, { ok: true, data: stopped
+      ? { state: "done", ok: false, rc: 130, error: "Отменено", offset: 20, log: "  ▲ Отменено\n" }
+      : { state: "running", offset: 10, log: "сканирую…\n" } }));
+    await page.route(/\/api\/job\/stop$/, (r) => { stopped = true; json(r, { ok: true, data: null }); });
+    try {
+      await page.click("text=Домены мимикрии: мир");
+      await page.waitForSelector("[data-name=job-cancel]");
+      await page.waitForSelector("[data-name=job-leave]");
+      await page.click("[data-name=job-cancel]");
+      await page.waitForSelector(".jobhead .pill:has-text('отменено')", { timeout: 10000 });
+      await page.waitForSelector(".jobhead .jt >> text=Отменено — ничего не изменилось");
+      const asked = (await page.evaluate(() => window.__log)).filter((l) => l.startsWith("confirm:Отменить «Домены мимикрии"));
+      if (!asked.length) throw new Error("отмена без вопроса");
+      if (await page.$("[data-name=job-cancel]")) throw new Error("«Отменить» осталась после итога");
+      // Не прерываемая задача — только «Назад»: уходит с экрана, задача идёт дальше
+      await nav("/diag", "text=Система");
+      stopped = false; cancel = false;
+      await page.click("text=Домены мимикрии: мир");
+      await page.waitForSelector("[data-name=job-leave]");
+      if (await page.$("[data-name=job-cancel]")) throw new Error("«Отменить» у не прерываемой задачи");
+      await page.click("[data-name=job-leave]");
+      await page.waitForFunction(() => !document.querySelector("#app .jobhead"), null, { timeout: 5000 });
+      stopped = true;                 // итог пришёл, когда экран уже другой — подсказкой
+      await page.waitForSelector(".toast >> text=/Домены мимикрии \\(мир\\): отменено/", { timeout: 10000 });
+    } finally {
+      await page.unroute(/\/api\/job$/); await page.unroute(/\/api\/job\/status$/); await page.unroute(/\/api\/job\/stop$/);
+    }
+    const r = await page.evaluate(() => fetch("/api/job/stop", { method: "POST", headers: { "Content-Type": "application/json",
+      Authorization: "tma " + Telegram.WebApp.initData }, body: JSON.stringify({ id: "20261204-000000-dead" }) }).then((x) => x.json()));
+    if (r.ok !== false || !/нет/.test(r.error || "")) throw new Error("/api/job/stop с чужим номером: " + JSON.stringify(r));
   });
   await step("журналы", async () => {
     await nav("/diag/logs", ".item");

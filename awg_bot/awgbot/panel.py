@@ -185,6 +185,13 @@ def setup(app: web.Application, user_of: UserOf) -> None:
         stdin = body.get("stdin")
         return _result(await api.job_start(*args, stdin=stdin if isinstance(stdin, str) else None))
 
+    @route("/api/job/stop")
+    async def _job_stop(request: web.Request, user: dict, body: dict) -> web.Response:
+        job_id = str(body.get("id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", job_id):
+            raise _bad("id задачи")
+        return _result(await api.job_stop(job_id))
+
     @route("/api/job/status")
     async def _job_status(request: web.Request, user: dict, body: dict) -> web.Response:
         job_id = str(body.get("id") or "")

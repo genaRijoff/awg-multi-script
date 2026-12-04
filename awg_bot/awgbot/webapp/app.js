@@ -1478,7 +1478,7 @@ function updAnim(kind, mini = false) {
       if (!done) sub.textContent = UA_STEPS[st];
       const mark = (els, cls) => els.forEach((e, i) => { e.className = cls + (i < st ? " ok" : i === st ? " on" : ""); });
       mark(steps, "ua-step"); mark(sts, "ua-st");
-      sts.forEach((e, i) => { e.firstChild.textContent = i < st ? "✓" : String(i + 1); });
+      sts.forEach((e, i) => { e.firstChild.replaceChildren(i < st ? icon("check") : String(i + 1)); });
     }
   };
   const loop = () => {
@@ -1498,7 +1498,8 @@ function updAnim(kind, mini = false) {
       target = 100; done = true; go();
       setTimeout(() => {
         root.classList.add("done"); step = -1; paint();
-        num.textContent = kind === "wave" && ver ? ver : "✓"; sub.textContent = "обновлено";
+        // Галочка — значок в стиле остальных, а не символ шрифта
+        num.replaceChildren(kind === "wave" && ver ? ver : icon("check")); sub.textContent = "обновлено";
         if (chip) chip.textContent = ver ? "Готово: " + ver : "Готово";
         if (conf && LOOK.confetti !== false && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
           let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
@@ -1550,7 +1551,8 @@ function jobReached(stages, text) {
 // opts.stdin — ввод задачи, opts.onBack(ok) — куда «Назад» (по умолчанию экран,
 // с которого задачу запустили, уже с новым состоянием).
 // Ушли с экрана — задача на сервере идёт дальше: опрос продолжается без
-// отрисовки, итог — подсказкой.
+// отрисовки, итог — подсказкой. Пока идёт — «Назад» (уйти, не прерывая) и у
+// поиска и диагностики «Отменить» (awg2 прерывает только их, cancel в ответе старта).
 async function runJob(ctx, title, args, done, opts = {}) {
   const started = Date.now(), name = plainTitle(title);
   const state = pill("идёт", "accent");
@@ -1576,16 +1578,26 @@ async function runJob(ctx, title, args, done, opts = {}) {
   };
   const foot = h("div");
   const backBtn = (ok) => h("button", { class: "btn-block", onclick: () => (opts.onBack || render)(ok) }, "◀️ Назад");
+  let id, canCancel = false, cancelling = false;
+  const cancelBtn = () => h("button", { class: "btn-block", "data-name": "job-cancel", onclick: (ev) => busy(ev.currentTarget, async () => {
+    if (cancelling || !await confirmTg(`Отменить «${name}»? Найденное к этому моменту не сохранится.`)) return;
+    cancelling = true;
+    time.textContent = "отменяю…";
+    try { await post("/api/job/stop", { id }); } catch (e) { cancelling = false; throw e; }
+  }) }, "✖️ Отменить");
+  const runFoot = () => foot.replaceChildren(...[canCancel ? cancelBtn() : null,
+    h("button", { class: "btn-block", "data-name": "job-leave", onclick: () => back() }, "◀️ Назад")].filter(Boolean));
   ctx.put(h("h1", {}, name), h("div", { class: "jobhead", "data-name": "job" }, state, bar, time), anim ? anim.el : null, log, foot);
-  let id;
   try {
-    id = (await post("/api/job", { args, stdin: opts.stdin })).data.id;
+    const st0 = (await post("/api/job", { args, stdin: opts.stdin })).data;
+    id = st0.id; canCancel = st0.cancel === true;
   } catch (e) {
     finish(false, "ошибка"); time.textContent = e.message;
     log.textContent = (e.log || "").trim() || "задача не запустилась";
     haptic("error"); foot.replaceChildren(backBtn(false));
     return;
   }
+  runFoot();
   let offset = 0, text = "", lostAt = 0;
   for (;;) {
     await new Promise((ok) => setTimeout(ok, 1500));
@@ -1610,7 +1622,7 @@ async function runJob(ctx, title, args, done, opts = {}) {
       await new Promise((ok) => foot.replaceChildren(
         h("button", { class: "btn-primary btn-block", onclick: ok }, "🔄 Повторить проверку"), backBtn(false)));
       state.className = "pill accent"; state.textContent = "идёт"; time.textContent = "проверяю…";
-      foot.replaceChildren(); lostAt = 0;
+      runFoot(); lostAt = 0;
       continue;
     }
     offset = st.offset || offset;
@@ -1618,8 +1630,10 @@ async function runJob(ctx, title, args, done, opts = {}) {
     if (st.log) text += st.log;
     const live = ctx.live();
     if (live && st.log) {
-      // Рамки заголовков из терминального вывода awg2 здесь не нужны
-      log.textContent = text.split("\n").filter((l) => !/^[\s━─═—–-]*$/.test(l)).map(tidy).slice(-300).join("\n") || "идёт…";
+      // Рамки заголовков из терминального вывода awg2 здесь не нужны, как и шкала
+      // curl «#### 45.0%» (её пишет awg2 прежних версий, пока качает обновление)
+      log.textContent = text.split("\n").filter((l) => !/^[\s━─═—–-]*$/.test(l) && !/^[\s#0-9.,%]*#[\s#0-9.,%]*$/.test(l))
+        .map(tidy).slice(-300).join("\n") || "идёт…";
       log.scrollTop = log.scrollHeight;
     }
     if (stages && st.state === "running") {
@@ -1630,15 +1644,16 @@ async function runJob(ctx, title, args, done, opts = {}) {
     } else if (stages && st.state === "done" && st.ok) setBar(100);
     if (live) time.textContent = (bar || anim ? Math.round(pct) + "% · " : "") + fmtDur((Date.now() - started) / 1000);
     if (st.state === "running") continue;
-    const ok = st.state === "done" && st.ok;
+    const ok = st.state === "done" && st.ok, stopped = !ok && st.rc === 130 && st.error === "Отменено";
     if (!live) {
-      haptic(ok ? "success" : "error");
-      toast(ok ? `✅ ${name}: готово` : `❌ ${name}: ошибка — журнал: Диагностика → Журналы`, 6000);
+      haptic(ok ? "success" : stopped ? "warning" : "error");
+      toast(ok ? `✅ ${name}: готово` : stopped ? `✖️ ${name}: отменено` : `❌ ${name}: ошибка — журнал: Диагностика → Журналы`, 6000);
       return;
     }
-    finish(ok, ok ? "готово" : "ошибка", st.data && st.data.version);
-    if (!ok) time.textContent = st.state === "lost" ? "Задача прервана: awg2 остановлен или сервер перезагружен" : (st.error || "ошибка");
-    haptic(ok ? "success" : "error");
+    finish(ok, ok ? "готово" : stopped ? "отменено" : "ошибка", st.data && st.data.version);
+    if (!ok) time.textContent = stopped ? "Отменено — ничего не изменилось"
+      : st.state === "lost" ? "Задача прервана: awg2 остановлен или сервер перезагружен" : (st.error || "ошибка");
+    haptic(ok ? "success" : stopped ? "warning" : "error");
     foot.replaceChildren(...[].concat(ok && done ? done(st.data) : [], backBtn(ok)).flat(Infinity)
       .filter((n) => n != null && n !== false));
     return;
@@ -2406,7 +2421,10 @@ route(/^\/$/, async (ctx) => {
   const lims = rows.filter((c) => c.limit).map((c) => [c, Math.min(999, Math.round((c.used || 0) * 100 / c.limit))]).sort((a, b) => b[1] - a[1]);
   const nowS = Date.now() / 1000, D30 = 30 * 86400;
   const exps = rows.filter((c) => expLive(c) && c.expires - nowS < D30).sort((a, b) => a.expires - b.expires);
-  const events = parseEvents(evlog && evlog.log);
+  // В обзоре — события только нынешних клиентов: удалённый (или прежний сервер)
+  // остаётся в журнале, но не висит тут. Клиенты не загрузились — без отбора
+  const names = new Set(rows.map((c) => c.name));
+  const events = parseEvents(evlog && evlog.log).filter((e) => clErr || !cl || !e.name || /\s/.test(e.name) || names.has(e.name));
   // Маршруты трафика: схема (по умолчанию) или список — выбор запоминается на устройстве.
   // Есть клиенты WG + обфускатора — в блоке два окна, AWG и Phobos: листаются
   // свайпом и вкладками, открытое окно тоже запоминается
@@ -3318,27 +3336,33 @@ route(/^\/client\/([^/]+)\/date$/, async (ctx, name) => {
 });
 
 // Мимикрия: профиль и уровень; новый конфиг — сразу на экран QR
+// Сколько пакетов профиля войдёт в цепочку: у крупного QUIC под предел длины
+// I1-I5 — один, и «цепочка» из него — тот же I1
+const chainWord = (n) => !n || n >= 5 ? "" : n === 1 ? "в цепочку влезает только I1: пакет крупный" : `в цепочке ${n} пакета из 5`;
 async function mimicryPicker(onPick) {
   const [profiles, srv] = await Promise.all([call("mimicry").then((x) => x || []), call("server", "info").catch(() => ({}))]);
   const srvMim = (srv && srv.mimicry) || "none", srvLevel = String((srv && srv.obf_level) || "1");
-  const srvLabel = (profiles.find((p) => p.id === srvMim) || {}).label || srvMim;
+  const srvProf = profiles.find((p) => p.id === srvMim) || {};
+  const srvLabel = srvProf.label || srvMim;
   // По умолчанию — уровень сервера; выбранный уровень действует и на «Как у сервера»
   let level = srvLevel === "2" ? "2" : "3";
   const lv = h("div", { class: "chips" });
+  const list = h("div", { class: "card list" });
+  const sub = (text, n) => [text, level === "3" && chainWord(n) ? h("div", { class: "sub warn" }, chainWord(n)) : null];
+  const drawList = () => list.replaceChildren(
+    h("div", { class: "item", onclick: () => onPick(srvMim === "none" || srvLevel === "1" ? "server" : `server:${level}`) },
+      h("div", { class: "main" }, h("div", { class: "title" }, "Как у сервера"),
+        srvMim === "none" || srvLevel === "1" ? h("div", { class: "sub" }, "у сервера без I1-I5")
+          : sub(h("div", { class: "sub" }, `${srvLabel} — у сервера ${srvLevel === "2" ? "только I1" : "цепочка"}, уровень — выбранный выше`), srvProf.chain))),
+    h("div", { class: "item", onclick: () => onPick("none") }, h("div", { class: "main" }, h("div", { class: "title" }, "Без I1-I5"))),
+    ...profiles.map((p) => h("div", { class: "item", "data-name": "mim-" + p.id, onclick: () => onPick(`${p.id}:${level}`) },
+      h("div", { class: "main" }, h("div", { class: "title" }, p.label), sub(h("div", { class: "sub" }, p.hint), p.chain)))));
   const drawLv = () => lv.replaceChildren(...[["3", "Цепочка I1-I5"], ["2", "Только I1"]].map(([v, l]) =>
-    h("button", { class: "chip" + (level === v ? " on" : ""), onclick: () => { level = v; drawLv(); } }, l)));
-  drawLv();
+    h("button", { class: "chip" + (level === v ? " on" : ""), onclick: () => { level = v; drawLv(); drawList(); } }, l)));
+  drawLv(); drawList();
   return [
     h("div", { class: "muted small", style: "margin:0 4px 6px" }, "Пакеты I1-I5 перед рукопожатием — под какой протокол маскироваться. Keenetic читает только I1, WireSock — ни одного."),
-    h("label", {}, "Уровень"), lv,
-    h("div", { class: "card list" },
-      h("div", { class: "item", onclick: () => onPick(srvMim === "none" || srvLevel === "1" ? "server" : `server:${level}`) },
-        h("div", { class: "main" }, h("div", { class: "title" }, "Как у сервера"),
-          h("div", { class: "sub" }, srvMim === "none" || srvLevel === "1" ? "у сервера без I1-I5"
-            : `${srvLabel} — у сервера ${srvLevel === "2" ? "только I1" : "цепочка"}, уровень — выбранный выше`))),
-      h("div", { class: "item", onclick: () => onPick("none") }, h("div", { class: "main" }, h("div", { class: "title" }, "Без I1-I5"))),
-      profiles.map((p) => h("div", { class: "item", onclick: () => onPick(`${p.id}:${level}`) },
-        h("div", { class: "main" }, h("div", { class: "title" }, p.label), h("div", { class: "sub" }, p.hint))))),
+    h("label", {}, "Уровень"), lv, list,
   ];
 }
 
@@ -3355,8 +3379,9 @@ route(/^\/client\/([^/]+)\/mimicry$/, async (ctx, name) => {
       box.classList.add("reloading");
       await busy(null, async () => {
         toast("Генерирую мимикрию…", 4000);
-        await call("client", "mimicry", name, spec);
-        haptic(); toast("Мимикрия обновлена — старый конфиг больше не подключится", 3500);
+        const r = await call("client", "mimicry", name, spec) || {};
+        const n = Number(r.packets) || 0;
+        haptic(); toast(`Мимикрия обновлена${n ? (n === 1 ? ": только I1" : `: I1-I${n}`) : ""} — старый конфиг больше не подключится`, 3500);
         replace(`/client/${encodeURIComponent(name)}/qr`);
       });
     } finally { running = false; box.classList.remove("reloading"); }

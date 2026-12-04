@@ -138,11 +138,14 @@ update_available() {  # → версия, если новее текущей
 }
 
 _update_download() {  # файл
-  local mp url
+  local mp url prog=(-sS)
   url="$UPDATE_URL?nocache=$(date +%s)"
+  # Шкала curl — только в терминале: в журнале задачи (бот, панель) от неё
+  # остаются строки «####»
+  [[ -t 2 ]] && prog=(--progress-bar)
   for mp in "${GH_MIRRORS[@]}"; do
     [[ -n "$mp" ]] && info "Через зеркало ${mp}"
-    curl -fL --connect-timeout 10 --max-time 120 --progress-bar -H 'Cache-Control: no-cache' \
+    curl -fL --connect-timeout 10 --max-time 120 "${prog[@]}" -H 'Cache-Control: no-cache' \
       "${mp}${url}" -o "$1" && return 0
   done
   return 1

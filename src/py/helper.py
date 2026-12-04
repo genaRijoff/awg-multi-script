@@ -3543,6 +3543,48 @@ def colo_countries():
                   key=lambda r: _fold(r["name"]))
 
 
+def cmd_ws_countries():
+    """Вывод warpscout scan -json (stdin) → коды стран узлов, где есть рабочие
+    endpoint, по убыванию числа (поровну — в порядке вывода сканера). Страна — по коду узла (FRA → DE) из таблицы
+    дата-центров, нет его там — node_country из двух букв. Узлы, которые DPI
+    рвёт посреди сессии (torn-down и т. п.), не в счёт. Вход не JSON (старая
+    сборка без -json) — выход 3: тогда о стране ничего не известно."""
+    text = sys.stdin.read()
+    docs = []
+    try:
+        docs.append(json.loads(text))
+    except ValueError:
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith(("{", "[")):
+                try:
+                    docs.append(json.loads(line))
+                except ValueError:
+                    pass
+    if not docs:
+        sys.exit(3)
+    colo_cc = {c[0]: c[1] for c in _colos()}
+    count = {}
+
+    def walk(x):
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            node, ncc = str(x.get("node") or "").upper(), str(x.get("node_country") or "").upper()
+            cc = colo_cc.get(node) or (ncc if re.fullmatch(r"[A-Z]{2}", ncc) else "")
+            if cc:
+                count[cc] = count.get(cc, 0) + 1
+            for k, v in x.items():
+                if isinstance(v, (dict, list)) and not re.search(r"torn|drop|fail|error|reject", str(k), re.I):
+                    walk(v)
+    for d in docs:
+        walk(d)
+    order = list(count)
+    for cc in sorted(count, key=lambda c: (-count[c], order.index(c))):
+        print(cc)
+
+
 def cmd_colo(code):
     """FRA → «Frankfurt<TAB>DE<TAB>Германия»; неизвестный код — пусто, код 1."""
     code = code.strip().upper()
@@ -4227,7 +4269,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
-    "colo": cmd_colo, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
+    "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():

@@ -670,6 +670,41 @@ _warp_scan_apply() {
   return "$rc"
 }
 
+# Куда с этого сервера вообще доходит WARP: тот же скан без страны (-json) →
+# WS_REACH — коды стран узлов с рабочими endpoint. Узел решает сеть Cloudflare
+# по пути от сервера: из одной сети достижимы лишь несколько дата-центров, и
+# нужной страны среди них может не быть — тогда скан со страной пуст при любой
+# обфускации. 0 — разобрано (WS_REACH может быть пуст: узлов нет вовсе),
+# 1 — вывод не разобран (сборка без -json): о стране ничего не известно.
+WS_REACH=()
+_warp_reach() {
+  local out rc=0
+  WS_REACH=()
+  out=$(_warpscout_scan -P "$@" -json 2>/dev/null)
+  mapfile -t WS_REACH < <(py ws-countries <<< "$out" 2>/dev/null; echo "rc=$?")
+  [[ "${WS_REACH[-1]}" == rc=0 ]] || rc=1
+  unset 'WS_REACH[-1]'
+  return "$rc"
+}
+
+# Страны WS_REACH человеческими словами: «Нидерланды (NL), Германия (DE)»
+_warp_reach_line() {
+  local cc out=()
+  for cc in "${WS_REACH[@]}"; do out+=("$(cc_label "$cc")"); done
+  local IFS=,; printf '%s' "${out[*]}" | sed 's/,/, /g'
+}
+
+# Узлы есть, но не в стране WS_CC — сказать об этом и не перебирать
+# обфускацию впустую: дело не в ней. 0 — так и есть (сказано).
+_warp_cc_unreachable() {
+  [[ -n "$WS_CC" ]] && (( ${#WS_REACH[@]} )) || return 1
+  [[ " ${WS_REACH[*]} " == *" $WS_CC "* ]] && return 1
+  err "В стране $(cc_label "$WS_CC") узлов WARP с этого сервера нет — дело не в обфускации"
+  info "Отсюда WARP доходит до: $(_warp_reach_line)"
+  info "Дата-центр выбирает сеть Cloudflare по пути от сервера — выбери одну из этих стран или «любая»"
+  return 0
+}
+
 # Лучший узел по замерам warpscout → в профиль, вместе с обфускацией AmneziaWG, с
 # которой он прошёл. $1 — страна (DE, NL…), пусто — любая, auto — как в прошлый
 # раз (автопилот). Пусто — ещё раз (сбой сети на миг), потом — его же слова о причине.
@@ -684,6 +719,11 @@ warp_endpoint_best() {
     _warp_scan_apply "${WS_ARGS[@]}" ${WS_CC:+-country "$WS_CC"}
     rc=$?
     (( rc == 1 )) || return "$(( rc ? 1 : 0 ))"
+    # Страна задана и пусто — вдруг её отсюда просто не достать: повтор не поможет
+    if (( try == 1 )) && [[ -n "$WS_CC" ]]; then
+      info "Проверяю, до каких стран отсюда доходит WARP..."
+      _warp_reach "${WS_ARGS[@]}" && _warp_cc_unreachable && return 1
+    fi
   done
   err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $(cc_label "$WS_CC")} — его вывод:"
   _warpscout_tail <<< "$WS_OUT"
@@ -702,6 +742,13 @@ warp_obfs_find() {  # [страна|auto]
   _warpscout_ready || return 1
   for g in "${WARP_I1_KINDS[@]}"; do
     info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $(cc_label "$WS_CC")} (минута-две)..."
+    # Со страной — сперва скан без неё: узлы с этим пакетом есть, но не в той
+    # стране — дальше перебирать незачем; узлов нет вовсе — следующий пакет.
+    # Вывод не разобран (старая сборка) — сразу скан со страной, как раньше
+    if [[ -n "$WS_CC" ]] && _warp_reach -gen-i1 "$g"; then
+      _warp_cc_unreachable && return 1
+      (( ${#WS_REACH[@]} )) || { warn "«$g» — рабочих узлов нет"; continue; }
+    fi
     _warp_scan_apply -gen-i1 "$g" ${WS_CC:+-country "$WS_CC"}
     rc=$?
     (( rc == 0 )) && { ok "Подошёл первый пакет «$g»"; return 0; }

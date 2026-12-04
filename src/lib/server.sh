@@ -529,6 +529,7 @@ server_create_ready() {
 
 # Создание из S_* и выбранной мимикрии.
 server_create() {
+  expire_log_archive
   server_write || return 1
   if ! server_start_new; then
     err "Сервер не поднялся — конфиг сохранён: $SERVER_CONF"
@@ -1102,6 +1103,7 @@ server_reset() {
   # Снимок счётчиков — метка жизни таймера: старый после сброса заставил бы
   # сторож «чинить» таймер посреди создания нового сервера
   rm -f "$EXPIRE_STATE_DIR/transfer"
+  expire_log_archive
   web_vpn_changed
   ok "Сервер сброшен. Создать новый: Сервер → Создать сервер"
   log_info "сервер сброшен"

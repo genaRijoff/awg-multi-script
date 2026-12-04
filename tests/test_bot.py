@@ -345,6 +345,12 @@ async def run():
     chk("«Конфиг и QR» — только файлы, карточка остаётся на месте",
         docs(sent) and not any(n in ("SendMessage", "EditMessageText", "DeleteMessage") for n, _ in sent)
         and SESSION.screen_id() == card_id, [n for n, _ in sent])
+    text, _ = screen(await press("cl:mim:carol"))
+    chk("мимикрия: у QUIC сказано, что в цепочку влезает только I1, у DNS — нет",
+        "<b>QUIC</b> — Chrome, HTTP/3 ⚠️ в цепочку влезает только I1" in text
+        and "⚠️" not in text.split("<b>DNS</b>")[1].split("\n")[0], text)
+    text, _ = screen(await press("cl:ms:carol|dns:3"))
+    chk("мимикрия обновлена — сколько пакетов вышло", "обновлена (I1-I5)" in text, text)
 
 
     await press("cl:note:carol")
@@ -1648,6 +1654,45 @@ async def run():
         last.text[:60])
     no_hourglass("после задачи")
     chk("незавершённых задач не осталось", store.jobs() == {}, store.jobs())
+    # Поиск (подбор обфускации WARP) — по ходу «✖️ Отменить»: job stop, итог «отменено» в том же сообщении
+    real_jstart, real_jstatus, real_jstop = botapi.job_start, botapi.job_status, botapi.job_stop
+    jst = {"stopped": False, "ids": []}
+
+    async def fake_jstart(*a, **kw):
+        return botapi.Result(True, 0, data={"id": "20261204-000000-abcd", "cancel": True})
+
+    async def fake_jstatus(job_id, offset=0):
+        if jst["stopped"]:
+            return botapi.Result(True, 0, data={"state": "done", "ok": False, "rc": 130, "error": "Отменено",
+                                                "offset": 9, "log": "  ▲ Отменено\n"})
+        return botapi.Result(True, 0, data={"state": "running", "offset": 5, "log": "сканирую\n"})
+
+    async def fake_jstop(job_id):
+        jst["stopped"] = True
+        jst["ids"].append(job_id)
+        return botapi.Result(True, 0)
+    botapi.job_start, botapi.job_status, botapi.job_stop = fake_jstart, fake_jstatus, fake_jstop
+    try:
+        SESSION.sent.clear()
+        await press("warp:obfs")
+        for _ in range(50):
+            await asyncio.sleep(0.1)
+            if any(n == "EditMessageText" and m.reply_markup and "diag:jstop:20261204-000000-abcd" in
+                   [b.callback_data for row in m.reply_markup.inline_keyboard for b in row] for n, m in SESSION.sent):
+                break
+        chk("подбор обфускации идёт — на сообщении «✖️ Отменить»", any(
+            n == "EditMessageText" and m.reply_markup and ("✖️ Отменить", "diag:jstop:20261204-000000-abcd") in
+            [(b.text, b.callback_data) for row in m.reply_markup.inline_keyboard for b in row] for n, m in SESSION.sent),
+            [n for n, _ in SESSION.sent])
+        await press("diag:jstop:20261204-000000-abcd")
+        ok_done = await wait_jobs()
+        last = [m for n, m in SESSION.sent if n in ("SendMessage", "EditMessageText") and "обфускации" in (m.text or "")][-1]
+        chk("«Отменить» — job stop этой задачи, итог «отменено» в том же сообщении",
+            ok_done and jst["ids"] == ["20261204-000000-abcd"] and last.text.startswith("✖️") and "отменено" in last.text,
+            [jst, last.text[:80]])
+    finally:
+        botapi.job_start, botapi.job_status, botapi.job_stop = real_jstart, real_jstatus, real_jstop
+    chk("после отмены незавершённых задач нет", store.jobs() == {}, store.jobs())
 
     print("WG + обфускатор")
     os.makedirs(os.path.join(ROOT, "etc/awg-wgobf"), exist_ok=True)

@@ -226,6 +226,11 @@ async def job_start(*args: Any, stdin: str | bytes | None = None) -> Result:
     return await call("job", "start", *args, stdin=stdin, timeout=60)
 
 
+async def job_stop(job_id: str) -> Result:
+    """Отменить задачу (awg2 прерывает только поиск и диагностику)."""
+    return await call("job", "stop", job_id, timeout=30)
+
+
 async def job_status(job_id: str, offset: int = 0) -> Result:
     r = await call("job", "status", job_id, offset, timeout=60)
     if isinstance(r.data, dict) and r.data.get("state") != "running":

@@ -170,6 +170,8 @@
   .ua { position: relative; margin: 0 0 var(--gap); }
   .ua-c { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; pointer-events: none; }
   .ua-n { display: block; font: 800 40px/1 var(--sans); letter-spacing: -.04em; color: var(--text); }
+  .ua-n svg { width: 1em; height: 1em; stroke-width: 3; color: var(--acc); vertical-align: -.1em; }
+  .ua-st em svg { width: 18px; height: 18px; stroke-width: 3; vertical-align: middle; }
   .ua-s { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
   .ua-ring { position: relative; display: grid; place-items: center; padding: 6px 0; }
   .ua-ring svg { width: 190px; height: 190px; }
@@ -313,6 +315,8 @@
   #app > input:not([type=file]), #app > textarea, #app > select,
   .drawer > .body > input:not([type=file]), .drawer > .body > textarea, .drawer > .body > select { margin-bottom: var(--gap); }
   .card.list { padding: 0; overflow: hidden; }
+  /* Ряд чипов или переключатель, под ним — карточка: тот же шаг, а не впритык */
+  :is(.chips, .seg) + :is(.card, .box, .g, pre) { margin-top: var(--gap); }
   .card.warn { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: color-mix(in srgb, var(--amber) 6%, var(--panel));
                color: var(--amber); }
   .card.bad { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); background: color-mix(in srgb, var(--red) 6%, var(--panel));
@@ -338,6 +342,7 @@
   .item .title.wrap, .item .sub.wrap { white-space: normal; }
   .item .title.mono.wrap { overflow-wrap: anywhere; }
   .item .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .sub.warn { color: var(--amber); white-space: normal; }
   .item .side { color: var(--muted); font: 11.5px var(--mono); text-align: right; flex: none; }
   .item .side svg.i { width: 17px; height: 17px; }
   .item .side.bad { color: var(--red); }
