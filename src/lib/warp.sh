@@ -704,8 +704,9 @@ _warp_cc_missing() {
 # WARP_WIDE_SAMPLE — один /24 раздаёт разные дата-центры, и в большой выборке
 # находятся те, которых нет в обычной. Код — как у _warp_scan_apply.
 _warp_wide_country() {
-  info "В обычной выборке узлов в стране $(cc_label "$WS_CC") нет — широкий поиск: по $WARP_WIDE_SAMPLE адресов из каждой подсети вместо 5, до $(( WARP_WIDE_TIME / 60 )) минут (можно отменить)..."
-  WS_TIMEOUT="$WARP_WIDE_TIME" _warp_scan_apply "$@" -n "$WARP_WIDE_SAMPLE" -jt 20 -country "$WS_CC"
+  info "В обычной выборке узлов в стране $(cc_label "$WS_CC") нет — широкий поиск: по $WARP_WIDE_SAMPLE адресов из каждой подсети вместо 5, не дольше минуты..."
+  # Туннели — по 40 разом (обычно 10): втрое больше адресов за то же время
+  WS_TIMEOUT="$WARP_WIDE_TIME" _warp_scan_apply "$@" -n "$WARP_WIDE_SAMPLE" -jt 40 -country "$WS_CC"
 }
 
 # Ни обычный, ни широкий поиск в стране ничего не дали: дело не в обфускации

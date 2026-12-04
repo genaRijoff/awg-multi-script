@@ -5067,7 +5067,7 @@ chk("подбор обфускации в стране без узлов: ска
     "rc=1" in out and "В стране Эстония (EE) узлов WARP с этого сервера не нашлось" in out and "широкий поиск" in out
     and "доходит до: Нидерланды (NL), Германия (DE)" in out and "Эстония" not in out.split("доходит до:")[1].split("\n")[0]
     and len(scans) == 2 and "-json" in scans[0] and "-country" not in scans[0]
-    and "-n 40" in scans[1] and "-country EE" in scans[1] and "find-junk" not in wsf("args")
+    and "-n 15" in scans[1] and "-country EE" in scans[1] and "find-junk" not in wsf("args")
     and "Endpoint = 1.2.3.4:2408" in out.split("===")[-1], [out, scans])
 rc, out, _ = ws("colo", "warp_obfs_find nl")
 scans = wsf("args").splitlines()
@@ -5083,22 +5083,24 @@ rc, out, _ = ws("colo", "warp_endpoint_best ee")
 scans = wsf("args").splitlines()
 chk("поиск узла в стране без узлов: пустой скан, проверка стран, широкий поиск, отказ — без повтора обычного скана",
     "rc=1" in out and "узлов WARP с этого сервера не нашлось" in out and "Германия (DE)" in out and len(scans) == 3
-    and "-json" in scans[1] and "-n 40" in scans[2] and "-country EE" in scans[2], [out, scans])
+    and "-json" in scans[1] and "-n 15" in scans[2] and "-country EE" in scans[2], [out, scans])
 rc, out, _ = ws("colowide", "warp_endpoint_best AT")
 scans = wsf("args").splitlines()
 chk("страна только в широкой выборке (как поиск по странам в AWG Manager) — найдена и применена",
-    "rc=0" in out and "широкий поиск" in out and "Endpoint = 162.159.193.44:4500" in out.split("===")[-1]
-    and len(scans) == 3 and "-n 40 -jt 20 -country AT" in scans[2], [out, scans])
+    "rc=0" in out and "широкий поиск" in out and "не дольше минуты" in out and "Endpoint = 162.159.193.44:4500" in out.split("===")[-1]
+    and len(scans) == 3 and "-n 15 -jt 40 -country AT" in scans[2], [out, scans])
+rc, out, _ = ws("colowide", 'timeout() { echo "TIMEOUT $*" >> "$WS/to"; shift 3; "$@"; }; rm -f "$WS/to"; warp_endpoint_best AT >/dev/null; cat "$WS/to"')
+chk("широкий поиск — не дольше минуты (timeout 60 у сканера)", "TIMEOUT -s INT 60 " in out, out)
 rc, out, _ = ws("colowide", "warp_obfs_find AT")
 scans = wsf("args").splitlines()
 chk("подбор обфускации: страна только в широкой выборке — с тем же первым пакетом",
     "rc=0" in out and "Подошёл первый пакет «quic»" in out and len(scans) == 2 and "-gen-i1 quic" in scans[1]
-    and "-n 40" in scans[1], [out, scans])
+    and "-n 15" in scans[1], [out, scans])
 rc, out, _ = ws("landed", "warp_endpoint_best AT")
 scans = wsf("args").splitlines()
 chk("сканер: «no endpoint landed on country AT» — широкий поиск, потом отказ про страну, без совета про обфускацию",
     "rc=1" in out and "В стране Австрия (AT) узлов WARP с этого сервера не нашлось" in out and "Любая страна" in out
-    and "Подобрать обфускацию" not in out and len(scans) == 3 and "-n 40" in scans[2], [out, scans])
+    and "Подобрать обфускацию" not in out and len(scans) == 3 and "-n 15" in scans[2], [out, scans])
 rc, out, _ = ws("gen", "warp_obfs_find de")
 chk("сборка без -json (вывод не разобран) — со страной как раньше: скан со страной по каждому пакету",
     "rc=0" in out and "Подошёл первый пакет «stun»" in out and "-country DE" in wsf("args"), [out, wsf("args")])
