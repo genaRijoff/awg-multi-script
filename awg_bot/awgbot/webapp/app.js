@@ -1463,7 +1463,7 @@ function updAnim(kind, mini = false) {
     conf = h("div", { class: "ua-conf" });
     root.append(h("div", { class: "ua-tank" }, liquid, center, conf));
   }
-  let shown = 0, target = 0, raf = 0, step = -1, done = false;
+  let shown = 0, target = 0, raf = 0, step = -1, done = false, fin = false, last = 0;
   const paint = () => {
     const p = Math.max(0, Math.min(100, shown));
     root.setAttribute("aria-valuenow", String(Math.round(p)));
@@ -1481,13 +1481,21 @@ function updAnim(kind, mini = false) {
       sts.forEach((e, i) => { e.firstChild.replaceChildren(i < st ? icon("check") : String(i + 1)); });
     }
   };
-  const loop = () => {
-    const d = target - shown;
-    shown = Math.abs(d) < 0.15 ? target : shown + Math.sign(d) * Math.max(Math.abs(d) * 0.08, 0.35);
+  // Плавно, по времени кадра: цель растёт раз в полторы секунды понемногу —
+  // число догоняет её около секунды, без рывка и остановки между опросами;
+  // в конце (100%) — быстро, хвост не тянется
+  const loop = (t) => {
+    const dt = last ? Math.min(0.1, (t - last) / 1000) : 1 / 60;
+    last = t;
+    const d = target - shown, tau = fin ? 0.3 : 1.1, minV = fin ? 60 : 3;
+    const stepV = Math.max(Math.abs(d) * (1 - Math.exp(-dt / tau)), minV * dt);
+    shown = Math.abs(d) <= stepV ? target : shown + Math.sign(d) * stepV;
     paint();
-    raf = Math.abs(target - shown) > 0.01 && root.isConnected !== false ? requestAnimationFrame(loop) : 0;
+    if (Math.abs(target - shown) > 0.01 && root.isConnected !== false) raf = requestAnimationFrame(loop);
+    else { raf = 0; last = 0; }
   };
   const go = () => { if (!raf) raf = requestAnimationFrame(loop); };
+  paint();                        // положение точки, шаги и 0% — сразу, до первого кадра
   return {
     el: root,
     set(p) { target = Math.max(target, Math.min(100, p)); go(); },
@@ -1495,9 +1503,9 @@ function updAnim(kind, mini = false) {
     finish(ok, ver) {
       root.classList.remove("wait");
       if (!ok) { root.classList.add("bad"); sub.textContent = "ошибка"; return; }
-      target = 100; done = true; go();
+      target = 100; fin = true; go();
       setTimeout(() => {
-        root.classList.add("done"); step = -1; paint();
+        done = true; root.classList.add("done"); step = -1; paint();
         // Галочка — значок в стиле остальных, а не символ шрифта
         num.replaceChildren(kind === "wave" && ver ? ver : icon("check")); sub.textContent = "обновлено";
         if (chip) chip.textContent = ver ? "Готово: " + ver : "Готово";
@@ -1642,7 +1650,8 @@ async function runJob(ctx, title, args, done, opts = {}) {
       const p = Math.max(pct, got);
       setBar(p < next - 1 ? Math.min(p + (next - p) * 0.08, next - 1) : p);
     } else if (stages && st.state === "done" && st.ok) setBar(100);
-    if (live) time.textContent = (bar || anim ? Math.round(pct) + "% · " : "") + fmtDur((Date.now() - started) / 1000);
+    // У анимации своё крупное число — второе в строке времени двоило бы его
+    if (live) time.textContent = (bar ? Math.round(pct) + "% · " : "") + fmtDur((Date.now() - started) / 1000);
     if (st.state === "running") continue;
     const ok = st.state === "done" && st.ok, stopped = !ok && st.rc === 130 && st.error === "Отменено";
     if (!live) {

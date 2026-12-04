@@ -170,12 +170,12 @@
   .ua { position: relative; margin: 0 0 var(--gap); }
   .ua-c { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; pointer-events: none; }
   .ua-n { display: block; font: 800 40px/1 var(--sans); letter-spacing: -.04em; color: var(--text); }
-  .ua-n svg { width: 1em; height: 1em; stroke-width: 3; color: var(--acc); vertical-align: -.1em; }
+  .ua .ua-n svg { width: .9em; height: .9em; stroke-width: 3; color: var(--acc); vertical-align: -.1em; }
   .ua-st em svg { width: 18px; height: 18px; stroke-width: 3; vertical-align: middle; }
   .ua-s { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
   .ua-ring { position: relative; display: grid; place-items: center; padding: 6px 0; }
-  .ua-ring svg { width: 190px; height: 190px; }
-  .ua.mini .ua-ring svg { width: 120px; height: 120px; } .ua.mini .ua-n { font-size: 26px; } .ua.mini .ua-tank { height: 120px; }
+  .ua-ring > svg { width: 190px; height: 190px; }
+  .ua.mini .ua-ring > svg { width: 120px; height: 120px; } .ua.mini .ua-n { font-size: 26px; } .ua.mini .ua-tank { height: 120px; }
   .ua-orbit { stroke: var(--line2); transform-origin: 100px 100px; animation: ua-spin 14s linear infinite; }
   .ua-track { stroke: var(--line); }
   .ua-arc { stroke: var(--acc); }
@@ -190,13 +190,14 @@
   .ua-line { position: relative; height: 104px; margin: 6px 4px 0; }
   .ua-rail, .ua-fill { position: absolute; left: 22px; right: 22px; top: 22px; height: 6px; border-radius: 3px; background: var(--line); }
   .ua-fill { right: auto; width: 0; background: var(--acc); }
-  .ua-st { position: absolute; top: 0; width: 50px; height: 50px; margin-left: -25px; border-radius: 50%; background: var(--panel); border: 2px solid var(--line2);
+  /* Кружки — над точкой: она едет по линии и проходит под ними, не закрывая номер */
+  .ua-st { position: absolute; z-index: 1; top: 0; width: 50px; height: 50px; margin-left: -25px; border-radius: 50%; background: var(--panel); border: 2px solid var(--line2);
     display: grid; place-items: center; color: var(--muted); transition: background .3s, border-color .3s, color .3s; }
   .ua-st em { font: 700 14px var(--sans); font-style: normal; }
   .ua-st span { position: absolute; top: 58px; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
   .ua-st.on { border-color: var(--acc); color: var(--text); animation: ua-pulse 1.3s ease-out infinite; }
   .ua-st.ok { background: var(--acc); border-color: var(--acc); color: var(--acc-ink); } .ua-st.ok span { color: var(--text); }
-  .ua-tok { position: absolute; top: 16px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: var(--acc);
+  .ua-tok { position: absolute; top: 16px; left: 22px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: var(--acc);
     box-shadow: 0 0 0 6px color-mix(in srgb, var(--acc) 22%, transparent); }
   .ua.done .ua-tok { opacity: 0; transition: opacity .3s; }
   .ua-mid { text-align: center; margin-top: 6px; }

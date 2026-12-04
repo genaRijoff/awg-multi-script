@@ -1846,7 +1846,12 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
       if (await page.$("[data-name=upd-anim].wait")) throw new Error("связь вернулась, а «жду связь» осталось");
       // Конфетти по умолчанию — и у кольца
       await page.waitForSelector("[data-name=upd-anim] .ua-conf i", { state: "attached" });
-      await page.waitForSelector(".jobhead .jt >> text=/^100% · /");
+      // Галочка — внутри кольца, а не во весь экран; процент — один (в анимации), в строке — только время
+      const geo = await page.evaluate(() => { const r = (s) => document.querySelector(s).getBoundingClientRect();
+        return { ic: r("[data-name=upd-anim] .ua-n svg").width, ring: r("[data-name=upd-anim] .ua-ring > svg").width }; });
+      if (!(geo.ic > 0 && geo.ic < geo.ring / 3)) throw new Error("галочка не по размеру: " + JSON.stringify(geo));
+      await page.waitForFunction(() => /^[^%]*\d+\s*с$/.test(document.querySelector(".jobhead .jt").textContent.trim()), null, { timeout: 5000 })
+        .catch(async () => { throw new Error("строка времени: " + await page.textContent(".jobhead .jt")); });
       await shot("48a-update-done");
     } finally {
       // Подмена задач — только для этого шага: иначе следующие задачи получили бы её ответы
@@ -1869,6 +1874,13 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     if (saved !== "wave") throw new Error("выбор не запомнился: " + saved);
     await page.click(pick + " button[data-v=line]");
     await page.waitForSelector(".drawer.on .ua-prev .ua--line");
+    // Конвейер с 0%: точка — на первом кружке, а не левее его, ещё до первого кадра
+    const off = await page.evaluate(() => {
+      const a = updAnim("line"); document.body.append(a.el);
+      const c = (s) => { const r = a.el.querySelector(s).getBoundingClientRect(); return r.left + r.width / 2; };
+      const d = Math.abs(c(".ua-tok") - c(".ua-st")); a.el.remove(); return d;
+    });
+    if (off > 2) throw new Error("точка конвейера на 0% не на первом кружке: смещение " + off);
     await page.click(pick + " button[data-v=ring]");
     await page.waitForSelector(".drawer.on .ua-prev .ua--ring");
     // Конфетти в конце — переключатель, по умолчанию включён, выбор запоминается
