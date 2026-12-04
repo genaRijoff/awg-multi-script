@@ -1823,6 +1823,32 @@ chk("job stop: обновление не прерывается — отказ, 
     and alive, r)
 r = api("job", "stop", "20261204-120000-0a0a")
 chk("job stop закончившейся — не ошибка, итог прежний", r.get("ok") and "уже закончилась" in r.get("log", ""), r)
+# Опрос задачи — без обслуживания: сразу после обновления awg2 (другая отметка версии)
+# он не перегенерирует служебные скрипты, а обычный вызов — перегенерирует
+MARK = os.path.join(SD, "version")
+was_mark = open(MARK).read() if os.path.exists(MARK) else ""
+with open(MARK, "w") as f:
+    f.write("v0.0.1 old\n")
+r = api("job", "status", "20261204-120000-0a0a")
+after_poll = open(MARK).read()
+api("version")
+after_call = open(MARK).read()
+chk("опрос задачи (job status) — без перегенерации скриптов; обычный вызов API — с ней",
+    r.get("ok") and after_poll == "v0.0.1 old\n" and after_call != "v0.0.1 old\n", [after_poll, after_call])
+# Перегенерация — одна за раз: занято другим вызовом — этот не ждёт и не трогает
+with open(MARK, "w") as f:
+    f.write("v0.0.1 old\n")
+hl = subprocess.Popen(["flock", os.path.join(SD, "helpers.lock"), "sleep", "5"])
+time.sleep(0.4)
+t0 = time.time()
+rc, out, _ = bash('helpers_refresh; echo "rc=$?"; cat "$STATE_DIR/version"')
+busy_s = time.time() - t0
+hl.kill()
+hl.wait()
+chk("служебные скрипты: перегенерацию держит другой вызов — не ждёт и не трогает отметку",
+    "rc=0" in out and "v0.0.1 old" in out and busy_s < 4, [out, busy_s])
+with open(MARK, "w") as f:
+    f.write(was_mark or after_call)
 
 print("Бэкап")
 r = api("backup", "create")

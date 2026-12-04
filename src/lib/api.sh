@@ -1554,7 +1554,12 @@ api_main() {
   # 3 — настоящий stdout для ответа, 4 — настоящий stdin для _api_stdin
   exec 3>&1 4<&0 >>"$API_LOG" 2>&1 </dev/null
   update_channel_init
-  if ! need_cmds curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null; then
+  if [[ "${API_ARGS[0]:-} ${API_ARGS[1]:-}" =~ ^job\ (status|list|stop)$ ]]; then
+    # Опрос задачи — раз в полторы секунды, пока она идёт: без обслуживания
+    # (служебные скрипты, сторожа). Иначе сразу после обновления awg2 каждый
+    # опрос перегенерировал бы скрипты, и шкала стояла бы до самого конца
+    api_dispatch "${API_ARGS[@]}" || rc=$?
+  elif ! need_cmds curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null; then
     err "Не удалось поставить базовые пакеты (curl, iptables, iproute2)"; rc=1
   else
     helpers_refresh || true

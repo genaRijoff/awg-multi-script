@@ -357,6 +357,17 @@ helpers_refresh() {
   local mark="$STATE_DIR/version" stamp="$VERSION_SHOW ${_BUILD_SUM:-}"
   [[ "$(cat "$mark" 2>/dev/null)" == "$stamp" ]] && return 0
   mkdir -p "$STATE_DIR"
+  # Один за раз: после обновления параллельные вызовы API перегенерировали бы
+  # скрипты и правила (DNS, каскады) одновременно. Занято — это уже делает
+  # другой вызов, этот идёт дальше
+  exec 7>>"$STATE_DIR/helpers.lock" || return 0
+  flock -n 7 || { exec 7>&-; return 0; }
+  _helpers_refresh_run "$mark" "$stamp"
+  exec 7>&-
+}
+
+_helpers_refresh_run() {  # отметка штамп
+  local mark="$1" stamp="$2"
   server_exists && expire_install &>/dev/null
   # Исходник модуля в DKMS поставила прежняя версия: без правки автосборка
   # DKMS при обновлении ядра (Ubuntu 7.0.0-38) упала бы
