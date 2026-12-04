@@ -605,7 +605,8 @@ _api_warp() {
         # Обфускация AmneziaWG в профиле (wg), автопилот и страна поиска узла
         _kv obfs "$([[ "$be" == wg ]] && warp_obfs_line)"
         _kv autopilot:b "$(_b test -f "$WARP_AUTOPILOT")"
-        _kv country "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)"; } | api_obj
+        _kv country "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)"
+        _kv country_label "$(cc_label "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)")"; } | api_obj
       warp_status ;;
     install) if [[ "$be" == wg ]]; then warp_wg_install; else warp_usque_install; fi ;;
     up) warp_up ;;
@@ -635,6 +636,8 @@ _api_warp() {
       [[ -s "$API_IN" ]] || { err "Профиль wgcf-profile.conf передаётся через stdin"; return 1; }
       warp_import < "$API_IN" ;;
     endpoint) warp_endpoint_best "${1:-}" ;;
+    # Страны с дата-центрами Cloudflare (по запросу — найденные): выбор страны поиска узла
+    countries) py colo-countries "$@" > "$API_DATA" ;;
     obfs) warp_obfs_find "${1:-auto}" ;;
     autopilot) warp_autopilot "${1:-}" ;;
     scout-update) warpscout_update ;;
@@ -642,7 +645,7 @@ _api_warp() {
       [[ "${1:-}" =~ ^(wg|usque)$ ]] || { _api_usage "warp backend wg|usque"; return; }
       warp_set_backend "$1" ;;
     remove) warp_uninstall ;;
-    *) _api_usage "warp status|install|up|down|restart|probe [ping]|health on|off|license КЛЮЧ|import (stdin)|endpoint [СТРАНА|auto]|obfs [СТРАНА|auto]|autopilot on|off|scout-update|backend wg|usque|remove" ;;
+    *) _api_usage "warp status|install|up|down|restart|probe [ping]|health on|off|license КЛЮЧ|import (stdin)|endpoint [СТРАНА|auto]|obfs [СТРАНА|auto]|countries [ЗАПРОС]|autopilot on|off|scout-update|backend wg|usque|remove" ;;
   esac
 }
 
@@ -1020,19 +1023,30 @@ _api_update() {
     status)
       v=$(update_available || true)
       { _kv version "$VERSION_SHOW"; _kv channel "$UPDATE_CHANNEL"; _kv repo "$UPDATE_REPO"
-        _kv available "$v"; } | api_obj ;;
+        _kv available "$v"; _kv code "$(update_code_kind)"; _kv bot "$(bot_version)"
+        _kv bot_available "$(update_bot_available || true)"; } | api_obj ;;
     check)
       v=$(update_peek) || { err "Канал обновлений недоступен ($UPDATE_REPO)"; return 1; }
       { _kv version "$VERSION_SHOW"; _kv latest "$v"; _kv channel "$UPDATE_CHANNEL"
-        _kv newer:b "$( (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) && echo 1 || echo 0)"; } | api_obj
+        _kv newer:b "$( (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) && echo 1 || echo 0)"
+        _kv code "$(update_code_kind)"; _kv bot "$(bot_version)"
+        _kv bot_latest "$(awk '{print $1; exit}' "$UPDATE_CACHE.bot" 2>/dev/null)"
+        _kv bot_available "$(update_bot_available || true)"; } | api_obj
       info "Текущая: $VERSION, в канале: $v" ;;
     install)
+      # Одна кнопка «Обновить»: awg2, затем бот и панель — по порядку. Бота и
+      # панель ставит уже новый awg2 (--update-code); он же перезапускает их
+      # в самом конце — задача идёт своей службой и перезапуск переживает
       update_fetch || return 1
       update_install "${1:-}" || return 1
       # Служебные скрипты перегенерирует уже новая версия
       v="$SCRIPT_PATH"; [[ -f "$v" ]] || v="$API_SELF"
       "$v" api version >/dev/null 2>&1 || true
-      { _kv version "$UPDATE_NEW"; } | api_obj ;;
+      if ! "$v" --update-code "${1:-}"; then
+        err "awg2 обновлён до $UPDATE_NEW, а бот и панель — нет: повтори «Обновить»"
+        return 1
+      fi
+      { _kv version "$UPDATE_NEW"; _kv bot "$(bot_version)"; } | api_obj ;;
     channel)
       update_channel_set "${1:-}" || return 1
       ok "Канал: $(update_channel_label)" ;;
@@ -1058,7 +1072,8 @@ _api_bot() {
       { _kv installed:b "$(_b bot_installed)"; _kv active:b "$(_b unit_active "$BOT_UNIT")"
         _kv version "$(bot_version)"; _kv proxy "$(bot_proxy_mask "$(bot_proxy_get)")"; } | api_obj ;;
     restart) unit_active "$BOT_UNIT" || { err "Бот не запущен"; return 1; }; bot_restart ;;
-    update) bot_installed || { err "Бот не установлен"; return 1; }; bot_install ;;
+    # Бот и панель — из канала (не из архива на диске), и при одной веб-панели тоже
+    update) [[ -n "$(update_code_kind)" ]] || { err "Ни бота, ни веб-панели нет"; return 1; }; update_code force ;;
     proxy)
       case "${1:-}" in
         get) { _kv proxy "$(bot_proxy_mask "$(bot_proxy_get)")"; } | api_obj ;;
@@ -1388,7 +1403,7 @@ _api_readonly() {
   case "$a $b" in
     "server info"|"module report"|"module tags"|"module check"|"module backups"|"clients "|"clients list"|\
     "client conf"|"traffic daily"|"traffic now"|"backup list"|"backup inspect"|"backup pack"|"tunnels "|"tunnels status"|\
-    "tunnels clients"|"warp status"|"warp probe"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
+    "tunnels clients"|"warp status"|"warp probe"|"warp countries"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
     "cascade diag"|"dns status"|"wgobf status"|"wgobf clients"|"wgobf presets"|"update status"|"update check"|"update changelog"|\
     "bot status"|"cert "|"cert status"|"cert find"|"web status"|"antiscan status"|"amnezia "|"amnezia status"|\
     "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;

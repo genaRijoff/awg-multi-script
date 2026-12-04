@@ -2352,6 +2352,54 @@ chk("кэш свежий — второй раз канал не спрашив�
 for name in ("update_check", "update_check.beta"):
     os.remove(os.path.join(ROOT, "var/lib/awg2", name))
 
+# Одна кнопка «Обновить»: бот и панель — из канала по версии (не из архива на диске);
+# при одной веб-панели — установщик с --web-only; ни того ни другого — ничего
+UCB = os.path.join(TMP, "ucbin")
+os.makedirs(UCB, exist_ok=True)
+with open(os.path.join(UCB, "curl"), "w") as f:
+    f.write("""#!/usr/bin/env bash
+url="" out=""
+while (( $# )); do case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; esac; shift; done
+echo "curl $url" >> "$CALLS"
+case "$url" in
+  *awgbot/__init__.py*) printf '__version__ = "%s"\\n' "${CH_BOT:-3.9.0}" ;;
+  *awg2.sh*) printf '#!/bin/bash\\nVERSION="v9.1.0"\\n' ;;
+  *awg-bot-install.sh*) printf '#!/bin/bash\\n# --web-only\\necho "installer $*" >> "$CALLS"\\necho "Бот перезапущен на новом коде"\\n' > "$out" ;;
+  *) exit 22 ;;
+esac
+""")
+os.chmod(os.path.join(UCB, "curl"), 0o755)
+UC = f'export PATH="{UCB}:$PATH"; update_channel_init; bot_version() {{ echo 3.4.65; }}; '
+BOT_ON, WEB_ON = "bot_installed() { return 0; }; ", "bot_installed() { return 1; }; web_installed() { return 0; }; "
+inst = lambda: [ln for ln in calls().splitlines() if ln.startswith("installer")]
+reset_calls()
+rc, out, _ = bash(UC + BOT_ON + 'CH_BOT=3.4.65 update_code; echo "rc=$?"')
+chk("бот: в канале та же версия — не трогает", "rc=0" in out and "уже последние (3.4.65)" in out and not inst(), [out, calls()])
+reset_calls()
+rc, out, _ = bash(UC + BOT_ON + 'CH_BOT=3.4.66 update_code; echo "rc=$?"')
+chk("бот: в канале новее — установщик из канала, бот перезапущен; без --web-only",
+    "rc=0" in out and "Бот и панель: 3.4.65 → 3.4.66" in out and "Бот перезапущен" in out
+    and inst() == ["installer "] and "raw.githubusercontent.com" in calls(), [out, calls()])
+reset_calls()
+rc, out, _ = bash(UC + BOT_ON + 'CH_BOT=3.4.60 update_code; echo "rc=$?"')
+chk("бот: в канале старее установленного — не откатывает", "rc=0" in out and "новее канала" in out and not inst(), out)
+reset_calls()
+rc, out, _ = bash(UC + BOT_ON + 'CH_BOT=3.4.65 update_code force; echo "rc=$?"')
+chk("бот: «Переустановить» (force) — ставит и ту же версию", "rc=0" in out and inst() == ["installer "], [out, calls()])
+reset_calls()
+rc, out, _ = bash(UC + WEB_ON + 'CH_BOT=3.4.66 update_code; echo "rc=$?"')
+chk("только веб-панель: установщик с --web-only", "rc=0" in out and inst() == ["installer --web-only"], [out, calls()])
+reset_calls()
+rc, out, _ = bash(UC + 'bot_installed() { return 1; }; web_installed() { return 1; }; update_code; echo "rc=$?"; '
+                  'update_bot_available || echo NONE')
+chk("ни бота, ни панели — ничего не качает", "rc=0" in out and "NONE" in out and "curl" not in calls(), [out, calls()])
+rc, out, _ = bash(UC + BOT_ON + 'echo "3.4.66 $(date +%s)" > "$UPDATE_CACHE.bot"; update_bot_available; echo "|"; '
+                  'echo "3.4.65 $(date +%s)" > "$UPDATE_CACHE.bot"; update_bot_available || echo SAME; rm -f "$UPDATE_CACHE.bot"')
+chk("update_bot_available: по кэшу, без сети — новее установленного или ничего", out.split() == ["3.4.66", "|", "SAME"], out)
+reset_calls()
+rc, out, _ = bash(UC + BOT_ON + 'CH_BOT=3.4.70 update_peek >/dev/null; cat "$UPDATE_CACHE.bot" 2>/dev/null; rm -f "$UPDATE_CACHE.bot"')
+chk("проверка канала (update_peek) заодно узнаёт версию бота", out.startswith("3.4.70 "), [out, calls()])
+
 print("Мимикрия как у сервера")
 with open(conf, "w") as f:
     f.write(OLD20.replace("# AWG_MIMICRY=quic", "# AWG_MIMICRY=dns\n# AWG_MIMICRY_DOMAIN=example.com\n# AWG_OBF_LEVEL=2"))
@@ -4832,6 +4880,35 @@ chk("страна: DE запоминается, auto — она же, «люба
     "C=DE" in out and "C-GONE" in out and "-country DE" in args[0] and "-country DE" in args[1] and "-country" not in args[2], [out, args])
 rc, out, _ = ws("ok", 'warp_endpoint_best xx1')
 chk("страна не две буквы — отказ без скана", "rc=1" in out and "две буквы" in out and not wsf("args"), out)
+# Дата-центры Cloudflare: код из cdn-cgi/trace → город и страна; поиск страны по названию,
+# городу (кириллица — транслитом) и коду — для меню, бота и панели
+rc, out, _ = bash('colo_label FRA; echo; colo_label ZZZ; echo; colo_label ""; echo "|"; cc_label DE; echo; cc_label QQ; echo; '
+                  'py colo FRA; py colo XYZ || echo "rc=$?"')
+o = out.split("\n")
+chk("colo_label: FRA → «Frankfurt, Германия (FRA)», неизвестный код — как есть; cc_label: DE → «Германия (DE)»",
+    o[0] == "Frankfurt, Германия (FRA)" and o[1] == "ZZZ" and o[3] == "Германия (DE)" and o[4] == "QQ"
+    and "Frankfurt\tDE\tГермания" in out and "rc=1" in out, out)
+rc, out, _ = bash('for q in герм франкф de DE dussel хельс амстер "сша" ам zz; do echo "$q=$(py colo-find "$q" | cut -f1 | paste -sd,)"; done')
+got = dict(x.split("=", 1) for x in out.split())
+chk("colo-find: название, город (и транслитом), код; «ам» — начало слова, а не «Вьетнам»",
+    got == {"герм": "DE", "франкф": "DE", "de": "DE", "DE": "DE", "dussel": "DE", "хельс": "FI", "амстер": "NL",
+            "сша": "US", "ам": "BR,JO,NL", "zz": ""}, got)
+r = api("warp", "countries")
+rows = r.get("data") or []
+de = next((x for x in rows if x.get("cc") == "DE"), {})
+chk("api warp countries: все страны с дата-центрами, по алфавиту, с городами", r.get("ok") and len(rows) > 100
+    and [x["name"] for x in rows[:2]] == ["Австралия", "Австрия"] and "Frankfurt" in de.get("cities", [])
+    and de.get("name") == "Германия", [r.get("error"), rows[:2], de])
+r = api("warp", "countries", "франкф")
+chk("api warp countries ЗАПРОС — только найденные", [x["cc"] for x in r.get("data") or []] == ["DE"], r)
+HSRC = open(os.path.join(HERE, "..", "src", "py", "helper.py"), encoding="utf-8").read()
+colos = re.search(r'^CF_COLOS = """\n(.*?)^"""', HSRC, re.S | re.M).group(1).splitlines()
+ccru = re.search(r'^CC_RU = """\n(.*?)^"""', HSRC, re.S | re.M).group(1).splitlines()
+bad = [ln for ln in colos if not re.fullmatch(r"[A-Z]{3} [A-Z]{2} [^\W\d_][\w .'\-]*", ln)]
+codes = [ln[:3] for ln in colos]
+miss = sorted({ln[4:6] for ln in colos} - {ln[:2] for ln in ccru})
+chk("таблица дата-центров: формат строк, коды без повторов, у каждой страны — русское название",
+    len(colos) > 300 and not bad and len(codes) == len(set(codes)) and not miss, [bad[:5], miss])
 inst = ('curl() { local o; while (( $# )); do [[ "$1" == -o ]] && o="$2"; shift; done; '
         'printf \'#!/bin/sh\necho 0.20.0 > "$WS/ver"\n\' > "$o"; }; ')
 rc, out, err = ws("ancient", 'echo 0.13.2 > "$WS/ver"; ' + inst + "warp_endpoint_best")

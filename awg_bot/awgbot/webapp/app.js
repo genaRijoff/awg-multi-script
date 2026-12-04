@@ -324,12 +324,15 @@ const EMOJI_ICON = {
   "◀": "arrow-left", "✅": "circle-check", "❌": "circle-x", "✖": "x", "🔃": "arrow-down-up", "📂": "folder",
   "👮": "user", "🎨": "palette", "📶": "gauge", "🚀": "zap", "🐢": "timer", "🚫": "circle-x", "📊": "chart-column", "📈": "chart-column", "🕒": "clock", "🎛": "sliders-horizontal", "↩": "undo-2", "💬": "message-square-text", "📱": "smartphone", "🔗": "share-2", "🙋": "user-plus", "🧯": "eraser",
   "🐳": "arrow-left-right", "🚚": "arrow-left-right",
+  "🧭": "compass", "🇷🇺": "flag", "📡": "radio", "⭐": "star", "🔭": "activity", "👤": "user", "✈": "send", "🔓": "lock-open",
+  "🔒": "lock", "🪂": "life-buoy", "🎄": "sparkles", "🛩": "plane", "⏱": "timer", "↪": "corner-up-right",
 };
 // \p{…} старый движок не знает (вся панель падала на этой строке) — там
 // эмодзи узнаётся по суррогатной паре или блоку символов
 const EMOJI_RE = (() => {
-  try { return new RegExp("^(\\p{Extended_Pictographic})\\uFE0F?\\s*", "u"); } catch (_) {
-    return /^([\uD83C-\uDBFF][\uDC00-\uDFFF]|[\u00A9\u00AE\u203C\u2049\u2122\u2139\u2190-\u2BFF\u3030\u303D\u3297\u3299])\uFE0F?\s*/;
+  // Флаг (🇷🇺) — пара региональных букв: тоже значок, а не эмодзи в строке меню
+  try { return new RegExp("^(\\p{Regional_Indicator}{2}|\\p{Extended_Pictographic})\\uFE0F?\\s*", "u"); } catch (_) {
+    return /^(\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]|[\u00A9\u00AE\u203C\u2049\u2122\u2139\u2190-\u2BFF\u3030\u303D\u3297\u3299])\uFE0F?\s*/;
   }
 })();
 function withIcon(label) {
@@ -373,8 +376,10 @@ const setPref = (k, v) => { try { localStorage.setItem("awg-" + k, v); } catch (
 // skin — стиль: «Классика» (toolza, по умолчанию: нижняя панель разделов) или «Карточки»
 // (cards: шрифт Plex, меню в шапке, клиенты карточками). Экран туннелей — общий для обоих
 // ny — тумблер «Новогоднее настроение»: null — само (29.12–8.01), { on, until } — выбор до конца ближайшего сезона
+// upd — анимация экрана «Обновить»: ring (кольцо) | line (конвейер) | wave (волна); confetti — конфетти в конце
 const LOOK_DEF = { mode: "auto", hue: null, sat: 80, bgHue: null, tint: 22, rb: 16, zoom: 100, grid: false, tab: "logo", skin: "toolza",
-  ny: null };
+  ny: null, upd: "ring", confetti: true };
+const UPD_ANIMS = [["ring", "Кольцо"], ["line", "Конвейер"], ["wave", "Волна"]];
 const SKIN_RB = { cards: 20, toolza: 16 };
 const ZOOM_MIN = 75, ZOOM_MAX = 130;
 function loadLook() {
@@ -387,6 +392,8 @@ function loadLook() {
   if (!["auto", "dark", "light"].includes(L.mode)) L.mode = "auto";
   if (!["logo", "flag"].includes(L.tab)) L.tab = "logo";
   if (!SKIN_RB[L.skin]) L.skin = LOOK_DEF.skin;
+  if (!UPD_ANIMS.some(([k]) => k === L.upd)) L.upd = LOOK_DEF.upd;
+  L.confetti = L.confetti !== false;
   if (!L.ny || typeof L.ny !== "object" || !(+L.ny.until > Date.now())) L.ny = null;
   // Скругление не выбирали (или осталось прежним по умолчанию) — своё у стиля
   if (v.rb == null || (v.skin == null && v.rb === SKIN_RB.toolza)) L.rb = SKIN_RB[L.skin];
@@ -555,6 +562,13 @@ function lookPanel() {
         h("div", {}, h("b", {}, "🎄 Новогоднее настроение"),
           h("span", {}, "гирлянда, снег на карточках, в новогоднюю ночь — снегопад; само — с 29 декабря по 8 января")),
         h("i", { class: "switch" + (nyOn() ? " on" : "") })),
+        h("div", {}, h("div", { class: "eyebrow" }, "анимация обновления"), h("div", { class: "even3", "data-name": "upd-anim-pick" },
+          UPD_ANIMS.map(([k, t]) => h("button", { class: "chip" + (LOOK.upd === k ? " on" : ""), "data-v": k,
+            onclick: () => { LOOK.upd = k; applyLook(true); draw(); } }, t))), updPreview(LOOK.upd)),
+        h("div", { class: "tg", role: "switch", "aria-checked": String(LOOK.confetti), "aria-label": "Конфетти в конце обновления",
+          "data-name": "upd-confetti", onclick: () => { LOOK.confetti = !LOOK.confetti; applyLook(true); draw(); } },
+        h("div", {}, h("b", {}, "🎉 Конфетти в конце"), h("span", {}, "обновление прошло — праздник на экране, у любого вида")),
+        h("i", { class: "switch" + (LOOK.confetti ? " on" : "") })),
         h("div", {}, h("div", { class: "eyebrow" }, "акцент · кнопки, меню, переключатели"), sw),
         slider("hue", "Оттенок акцента", 0, 360, LOOK.hue != null ? LOOK.hue : 156, "°", "hue"),
         slider("sat", "Насыщенность", 20, 100, LOOK.sat, "%"),
@@ -1411,12 +1425,116 @@ const tidy = (l) => {
   return " ".repeat(Math.max(0, lead - 2)) + l.trim().replace(/ {3,}/g, "  ");
 };
 
+// ── Анимация «Обновить» ───────────────────────────────────
+// Один компонент, три вида (LOOK.upd). Цвет — акцент темы. Доля — та же, что у
+// шкалы по журналу; показанное число догоняет её плавно (вернулась связь —
+// пройденное «добегает» за секунду, а не прыгает). wait — связи нет: бот и панель
+// перезапускаются, задача на сервере идёт дальше.
+const UA_STEPS = ["awg2", "бот и панель", "перезапуск"];
+const uaStep = (p) => (p < 45 ? 0 : p < 92 ? 1 : 2);
+function updAnim(kind, mini = false) {
+  const svgEl = (tag, a) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); Object.entries(a).forEach(([k, v]) => e.setAttribute(k, v)); return e; };
+  const root = h("div", { class: `ua ua--${kind}` + (mini ? " mini" : ""), "data-name": "upd-anim", role: "progressbar",
+    "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0", "aria-label": "Ход обновления" });
+  const num = h("b", { class: "ua-n" }, "0%"), sub = h("small", { class: "ua-s" }, UA_STEPS[0]);
+  const center = h("div", { class: "ua-c" }, h("div", {}, num, sub));
+  let arc = null, fill = null, tok = null, sts = [], steps = [], liquid = null, conf = null, chip = null;
+  const C = 2 * Math.PI * 80;
+  if (kind === "ring") {
+    const s = svgEl("svg", { viewBox: "0 0 200 200", "aria-hidden": "true" });
+    s.append(svgEl("circle", { class: "ua-orbit", cx: 100, cy: 100, r: 94, fill: "none", "stroke-width": 2, "stroke-dasharray": "2 9" }),
+      svgEl("circle", { class: "ua-track", cx: 100, cy: 100, r: 80, fill: "none", "stroke-width": 11 }),
+      arc = svgEl("circle", { class: "ua-arc", cx: 100, cy: 100, r: 80, fill: "none", "stroke-width": 11, "stroke-linecap": "round",
+        transform: "rotate(-90 100 100)", "stroke-dasharray": C.toFixed(2), "stroke-dashoffset": C.toFixed(2) }));
+    root.append(h("div", { class: "ua-ring" }, s, center));
+    if (!mini) root.append(h("div", { class: "ua-steps" }, steps = UA_STEPS.map((t) => h("div", { class: "ua-step" }, h("i"), t))));
+    root.append(conf = h("div", { class: "ua-conf" }));
+  } else if (kind === "line") {
+    fill = h("div", { class: "ua-fill" }); tok = h("div", { class: "ua-tok" });
+    sts = UA_STEPS.map((t, i) => h("div", { class: "ua-st", style: `left:${["22px", "50%", "calc(100% - 22px)"][i]}` }, h("em", {}, String(i + 1)), h("span", {}, t)));
+    chip = h("div", { class: "ua-chip" });
+    root.append(h("div", { class: "ua-line" }, h("div", { class: "ua-rail" }), fill, ...sts, tok), h("div", { class: "ua-mid" }, num, sub), chip,
+      conf = h("div", { class: "ua-conf" }));
+  } else {
+    const wave = (cls, d) => { const s = svgEl("svg", { class: "ua-wave " + cls, viewBox: "0 0 400 18", preserveAspectRatio: "none", "aria-hidden": "true" });
+      s.append(svgEl("path", { d })); return s; };
+    liquid = h("div", { class: "ua-liq" }, wave("a", "M0 9 Q25 0 50 9 T100 9 T150 9 T200 9 T250 9 T300 9 T350 9 T400 9 V18 H0Z"),
+      wave("b", "M0 9 Q25 18 50 9 T100 9 T150 9 T200 9 T250 9 T300 9 T350 9 T400 9 V18 H0Z"));
+    conf = h("div", { class: "ua-conf" });
+    root.append(h("div", { class: "ua-tank" }, liquid, center, conf));
+  }
+  let shown = 0, target = 0, raf = 0, step = -1, done = false;
+  const paint = () => {
+    const p = Math.max(0, Math.min(100, shown));
+    root.setAttribute("aria-valuenow", String(Math.round(p)));
+    if (!done) num.textContent = Math.floor(p) + "%";
+    if (arc) arc.setAttribute("stroke-dashoffset", (C * (1 - p / 100)).toFixed(2));
+    if (fill) { const w = `calc((100% - 44px) * ${(p / 100).toFixed(4)})`; fill.style.width = w; tok.style.left = `calc(22px + ${w})`; }
+    if (liquid) liquid.style.height = (p * 0.86).toFixed(1) + "%";
+    // Шаги загораются по одному, даже если журнал принёс сразу два
+    const st = done ? 3 : uaStep(p);
+    if (st !== step) {
+      step = st;
+      if (!done) sub.textContent = UA_STEPS[st];
+      const mark = (els, cls) => els.forEach((e, i) => { e.className = cls + (i < st ? " ok" : i === st ? " on" : ""); });
+      mark(steps, "ua-step"); mark(sts, "ua-st");
+      sts.forEach((e, i) => { e.firstChild.textContent = i < st ? "✓" : String(i + 1); });
+    }
+  };
+  const loop = () => {
+    const d = target - shown;
+    shown = Math.abs(d) < 0.15 ? target : shown + Math.sign(d) * Math.max(Math.abs(d) * 0.08, 0.35);
+    paint();
+    raf = Math.abs(target - shown) > 0.01 && root.isConnected !== false ? requestAnimationFrame(loop) : 0;
+  };
+  const go = () => { if (!raf) raf = requestAnimationFrame(loop); };
+  return {
+    el: root,
+    set(p) { target = Math.max(target, Math.min(100, p)); go(); },
+    wait(on) { root.classList.toggle("wait", !!on); if (!done) sub.textContent = on ? "жду связь…" : UA_STEPS[Math.max(0, step)]; },
+    finish(ok, ver) {
+      root.classList.remove("wait");
+      if (!ok) { root.classList.add("bad"); sub.textContent = "ошибка"; return; }
+      target = 100; done = true; go();
+      setTimeout(() => {
+        root.classList.add("done"); step = -1; paint();
+        num.textContent = kind === "wave" && ver ? ver : "✓"; sub.textContent = "обновлено";
+        if (chip) chip.textContent = ver ? "Готово: " + ver : "Готово";
+        if (conf && LOOK.confetti !== false && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+          const cols = ["var(--acc)", "var(--amber)", "var(--blue)", "var(--violet)", "var(--red)"];
+          conf.replaceChildren(...Array.from({ length: 30 }, (_, i) => h("i", { style:
+            `left:${(rnd() * 100).toFixed(1)}%;background:${cols[i % cols.length]};animation-delay:${(rnd() * 0.5).toFixed(2)}s` })));
+        }
+      }, 700);
+    },
+  };
+}
+// Предпросмотр в «Теме»: тот же компонент, обновление «понарошку» по кругу
+function updPreview(kind) {
+  const box = h("div", { class: "ua-prev" });
+  let a = null, p = 0;
+  const start = () => { a = updAnim(kind, true); box.replaceChildren(a.el); p = 0; };
+  start();
+  const t = setInterval(() => {
+    if (!box.isConnected && p > 1) { clearInterval(t); return; }
+    p += p < 40 ? 4 : p < 90 ? 2.5 : 3;
+    if (p < 100) a.set(p);
+    else if (p < 101) a.finish(true, "v1.2.74");
+    if (p > 140) start();
+  }, 160);
+  return box;
+}
+
 // ── Шкала долгих задач обновления ─────────────────────────
 // Этапы — строки из журнала awg2 и установщика бота; доля — сколько обычно
 // пройдено к этому месту. Тот же список — в progress.py бота.
 const JOB_STAGES = {
-  "update install": [[/Канал:/, 10], [/Через зеркало/, 20], [/Прежняя версия|Уже последняя/, 75], [/Установлено:/, 92]],
-  "bot update": [[/Установщик бота|Найден локальный код/, 5], [/Скачиваю код бота|Код бота:/, 15], [/Зависимости Python/, 30],
+  // «Обновить»: awg2, затем бот и панель (их ставит уже новый awg2) — один журнал
+  "update install": [[/Канал:/, 5], [/Через зеркало/, 10], [/Прежняя версия|Уже последняя|awg2 — уже последняя/, 30], [/Установлено:/, 38],
+    [/Бот и панель:/, 45], [/Скачиваю код бота|Код бота:/, 52], [/Зависимости Python/, 62], [/Код и зависимости:/, 85],
+    [/Веб-панель перезапущена/, 92], [/Бот перезапущен|Бот запущен|уже последние|новее канала/, 96]],
+  "bot update": [[/Установщик бота|Найден локальный код|Бот и панель:/, 5], [/Скачиваю код бота|Код бота:/, 15], [/Зависимости Python/, 30],
     [/Код и зависимости:/, 75], [/Веб-панель перезапущена/, 85], [/Бот перезапущен/, 92]],
 };
 // [пройдено, следующий этап] по журналу
@@ -1440,17 +1558,25 @@ async function runJob(ctx, title, args, done, opts = {}) {
   const time = h("span", { class: "jt" }), log = h("pre", {}, "запускаю…");
   // Шкала — у обновлений awg2 и бота: этапы из журнала, между ними — понемногу к следующему
   const stages = JOB_STAGES[args.slice(0, 2).join(" ")];
-  const barIn = h("i"), bar = stages ? h("div", { class: "jbar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, barIn) : null;
-  let pct = 0;
+  // «Обновить» (awg2, бот и панель) — анимация из «Темы» вместо тонкой шкалы
+  const anim = args[0] === "update" && args[1] === "install" ? updAnim(LOOK.upd) : null;
+  const barIn = h("i"), bar = stages && !anim ? h("div", { class: "jbar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, barIn) : null;
+  let pct = 0, nextCap = 100;
   const setBar = (p, cls) => {
+    if (!bar && !anim) return;
+    pct = p;
+    if (anim) anim.set(p);
     if (!bar) return;
-    pct = p; barIn.style.width = Math.round(p) + "%"; bar.setAttribute("aria-valuenow", String(Math.round(p)));
+    barIn.style.width = Math.round(p) + "%"; bar.setAttribute("aria-valuenow", String(Math.round(p)));
     if (cls) bar.classList.add(cls);
   };
-  const finish = (ok, text) => { state.className = "pill " + (ok ? "ok" : "bad"); state.textContent = text; setBar(ok ? 100 : pct, ok ? "ok" : "bad"); };
+  const finish = (ok, text, ver) => {
+    state.className = "pill " + (ok ? "ok" : "bad"); state.textContent = text; setBar(ok ? 100 : pct, ok ? "ok" : "bad");
+    if (anim) anim.finish(ok, ver);
+  };
   const foot = h("div");
   const backBtn = (ok) => h("button", { class: "btn-block", onclick: () => (opts.onBack || render)(ok) }, "◀️ Назад");
-  ctx.put(h("h1", {}, name), h("div", { class: "jobhead", "data-name": "job" }, state, bar, time), log, foot);
+  ctx.put(h("h1", {}, name), h("div", { class: "jobhead", "data-name": "job" }, state, bar, time), anim ? anim.el : null, log, foot);
   let id;
   try {
     id = (await post("/api/job", { args, stdin: opts.stdin })).data.id;
@@ -1469,10 +1595,13 @@ async function runJob(ctx, title, args, done, opts = {}) {
       lostAt = 0;
     } catch (e) {
       if (e.login) return;                 // сессия веб-панели кончилась — на экране уже вход
-      // Бот мог перезапуститься по ходу задачи — задача awg2 от этого не встаёт
+      // Бот мог перезапуститься по ходу задачи — задача awg2 от этого не встаёт.
+      // Связи нет — шкала честно ждёт: понемногу к следующему этапу, но не дальше него
       lostAt = lostAt || Date.now();
-      if (ctx.live()) time.textContent = `${e.message} — пробую снова…`;
-      if (Date.now() - lostAt < (window.AWG_JOB_LOST_MS || 90000)) continue;
+      if (ctx.live()) time.textContent = anim ? "Бот и панель перезапускаются — жду связь…" : `${e.message} — пробую снова…`;
+      if (anim) { anim.wait(true); setBar(Math.min(pct + (nextCap - 1 - pct) * 0.03, nextCap - 1)); }
+      // Обновлению — дольше: бот ставит зависимости, пока его нет на связи
+      if (Date.now() - lostAt < (window.AWG_JOB_LOST_MS || (anim ? 300000 : 90000))) continue;
       if (!ctx.live()) { toast(`⚠️ ${name}: нет связи с сервером — итог не известен`, 6000); return; }
       // Связи нет давно: не бросаем ошибку в никуда, а говорим как есть
       finish(false, "нет связи");
@@ -1485,6 +1614,7 @@ async function runJob(ctx, title, args, done, opts = {}) {
       continue;
     }
     offset = st.offset || offset;
+    if (anim) anim.wait(false);
     if (st.log) text += st.log;
     const live = ctx.live();
     if (live && st.log) {
@@ -1494,10 +1624,11 @@ async function runJob(ctx, title, args, done, opts = {}) {
     }
     if (stages && st.state === "running") {
       const [got, next] = jobReached(stages, text);
+      nextCap = next;
       const p = Math.max(pct, got);
       setBar(p < next - 1 ? Math.min(p + (next - p) * 0.08, next - 1) : p);
     } else if (stages && st.state === "done" && st.ok) setBar(100);
-    if (live) time.textContent = (bar ? Math.round(pct) + "% · " : "") + fmtDur((Date.now() - started) / 1000);
+    if (live) time.textContent = (bar || anim ? Math.round(pct) + "% · " : "") + fmtDur((Date.now() - started) / 1000);
     if (st.state === "running") continue;
     const ok = st.state === "done" && st.ok;
     if (!live) {
@@ -1505,7 +1636,7 @@ async function runJob(ctx, title, args, done, opts = {}) {
       toast(ok ? `✅ ${name}: готово` : `❌ ${name}: ошибка — журнал: Диагностика → Журналы`, 6000);
       return;
     }
-    finish(ok, ok ? "готово" : "ошибка");
+    finish(ok, ok ? "готово" : "ошибка", st.data && st.data.version);
     if (!ok) time.textContent = st.state === "lost" ? "Задача прервана: awg2 остановлен или сервер перезагружен" : (st.error || "ошибка");
     haptic(ok ? "success" : "error");
     foot.replaceChildren(...[].concat(ok && done ? done(st.data) : [], backBtn(ok)).flat(Infinity)
@@ -3422,7 +3553,7 @@ route(/^\/server\/antiscan$/, async (ctx) => {
       on ? kv("Отбито", num(d.dropped) + " подключений") : null,
       d.updated ? kv("Списки", fmtTime(d.updated)) : null,
       d.error ? h("div", { class: "small warn" }, "▲ " + d.error) : null),
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       on ? btn("⏹ Выключить", (b) => quickAsk(b, "Выключить антисканер? Правило и наборы снимаются, сканеры снова "
         + "увидят порты сервера.", "Антисканер выключен", ["antiscan", "off"]))
         : btn("✅ Включить", (b) => quickAsk(b, "Включить антисканер? Новые подключения из сетей списков не пройдут — "
@@ -3463,7 +3594,7 @@ route(/^\/server\/vkblock$/, async (ctx) => {
       on ? kv("Отбито", num(d.dropped) + " пакетов") : null,
       d.updated ? kv("Список", fmtTime(d.updated)) : null,
       d.error ? h("div", { class: "small warn" }, "▲ " + d.error) : null),
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       on ? btn("⏹ Выключить", (b) => quickAsk(b, "Выключить? Правило и наборы снимаются — клиенты VPN снова пойдут "
         + "в VK через сервер.", "VK и Max снова через VPN", ["vkblock", "off"]))
         : btn("✅ Включить", (b) => quickAsk(b, "Включить? ВКонтакте, Max и другие сервисы VK у клиентов через VPN "
@@ -3494,7 +3625,7 @@ route(/^\/server\/rublock$/, async (ctx) => {
         + "«РФ мимо VPN» нужен зарубежному серверу; серверу в России — «РФ напрямую» (Туннели).") : null,
       !on && d.rudirect ? h("div", { class: "small muted" }, "Сейчас включено «РФ напрямую» (Туннели) — противоположный "
         + "режим. Сначала выключи его.") : null),
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       on ? btn("⏹ Выключить", (b) => quickAsk(b, "Выключить? Правило и набор снимаются — клиенты VPN снова пойдут "
         + "в сети России через сервер.", "РФ мимо VPN выключено", ["rublock", "off"]))
         : btn("✅ Включить", (b) => quickAsk(b, "Включить? Российские сайты и приложения у клиентов через VPN перестанут "
@@ -3518,7 +3649,7 @@ route(/^\/server\/smtp$/, async (ctx) => {
       kv("Порт 25", !on ? h("span", { class: "muted" }, "○ открыт") : d.active ? h("span", { class: "ok" }, "● закрыт для клиентов")
         : h("span", { class: "warn" }, "▲ правила не на месте")),
       on ? kv("Отбито", num(d.dropped) + " попыток") : null),
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       on ? btn("🔓 Открыть порт 25", (b) => quickAsk(b, "Открыть порт 25? Клиенты VPN снова смогут слать почту через "
         + "сервер напрямую почтовым серверам — и спам тоже.", "Порт 25 открыт", ["smtpblock", "off"]))
         : btn("🔒 Закрыть порт 25", (b) => quick(b, "Порт 25 закрыт", ["smtpblock", "on"]), "btn-primary")),
@@ -4289,7 +4420,7 @@ route(/^\/tunnels\/warp$/, async (ctx) => {
       async (on) => { await call("warp", "health", on ? "on" : "off"); if (!on && d.autopilot) render(); }) : null,
     // Автопилот живёт в health-check: включение тянет его за собой, выключение health-check гасит автопилот
     wg && conf ? h("div", { "data-name": "warp-autopilot" }, switchRow("🛩 Автопилот",
-      "WARP замолчал — клиенты напрямую, а он ищет другой узел" + (d.country ? ` в стране ${d.country}` : "")
+      "WARP замолчал — клиенты напрямую, а он ищет другой узел" + (d.country ? ` в стране ${countryName(d.country)}` : "")
         + " и возвращает WARP. Включает и health-check", d.autopilot,
       async (on) => { await call("warp", "autopilot", on ? "on" : "off"); if (on && !d.health) render(); })) : null,
     h("div", { class: "actions" },
@@ -4339,33 +4470,81 @@ route(/^\/tunnels\/warp\/import$/, async (ctx) => {
     }, "btn-primary btn-block"));
 });
 
+// Страны с дата-центрами Cloudflare (awg2: warp countries) — один раз за сессию
+async function cfCountries() {
+  if (!S.cfCountries) S.cfCountries = (await call("warp", "countries")) || [];
+  return S.cfCountries;
+}
+// Поиск как в awg2 (colo-find): код целиком — только эта страна; иначе начало слова в
+// названии или городе; регистр, ё/е и диакритика не важны, кириллица — ещё и транслитом
+// (города латиницей: «франкф» → Frankfurt)
+const RU_LAT = Object.fromEntries([..."абвгдежзиклмнопрстуфхцчшщъыьэюя"].map((ch, i) => [ch,
+  ["a", "b", "v", "g", "d", "e", "zh", "z", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "h", "ts", "ch", "sh",
+    "sch", "", "y", "", "e", "yu", "ya"][i]]));
+const foldText = (t) => String(t).toLowerCase().replace(/ё/g, "е").normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+function cfSearch(rows, query) {
+  const q = foldText(query).trim();
+  if (!q) return rows;
+  const exact = rows.filter((r) => r.cc.toLowerCase() === q);
+  if (exact.length) return exact;
+  const qs = [q, [...q].map((ch) => (ch in RU_LAT ? RU_LAT[ch] : ch)).join("")];
+  const words = (t) => foldText(t).split(/[\s\-'.]+/);
+  return rows.filter((r) => [r.name, ...r.cities].some((t) => words(t).some((w) => qs.some((x) => w.startsWith(x)))));
+}
+// Страна поиска узла WARP: лист с поиском по названию, коду и городам дата-центров.
+// Итог — код страны или null (закрыли)
+function pickCfCountry(cur) {
+  return new Promise((done) => {
+    let close = null, rows = [];
+    const list = h("div", { class: "cpick" }, h("div", { class: "muted small", style: "padding:8px 4px" }, "Загружаю страны…"));
+    const q = h("input", { type: "search", placeholder: "Страна, город или код: Германия, Frankfurt, DE", autocomplete: "off",
+      "aria-label": "Поиск страны" });
+    const draw = () => {
+      const hits = cfSearch(rows, q.value);
+      list.replaceChildren(...hits.map((r) => h("button", { class: "cpi" + (r.cc === cur ? " on" : ""), "data-cc": r.cc,
+        onclick: () => { done(r.cc); close(); } },
+      flagEl(r.cc, 24) || icon("globe"),
+      h("span", {}, h("b", {}, r.name), h("small", { class: "muted" }, " · " + r.cities.slice(0, 4).join(", ")
+        + (r.cities.length > 4 ? ` и ещё ${r.cities.length - 4}` : ""))),
+      r.cc === cur ? icon("check") : null)),
+      ...(hits.length ? [] : [h("div", { class: "muted small", style: "padding:8px 4px" }, "Ничего не нашлось")]));
+    };
+    q.oninput = draw;
+    const box = h("div", { class: "sheet cpicker", "aria-label": "Страна WARP", "data-name": "cf-country-pick" },
+      h("h3", {}, "Страна выхода WARP"),
+      h("div", { class: "muted small", style: "margin:0 4px 10px" }, "Страны, где у Cloudflare есть дата-центры"),
+      q, list, h("button", { class: "muted", onclick: () => close() }, "Отмена"));
+    close = sheetOpen(box, () => done(null));
+    cfCountries().then((r) => { rows = r; if (box.isConnected) draw(); })
+      .catch((e) => { list.replaceChildren(h("div", { class: "bad small", style: "padding:8px 4px" }, "❌ " + e.message)); });
+    if (WEB) q.focus();
+  });
+}
+
 route(/^\/tunnels\/warp\/endpoint$/, async (ctx) => {
-  const cc = h("input", { placeholder: "DE", maxlength: 2, autocapitalize: "characters", autocomplete: "off" });
-  const find = (code) => runJob(ctx, `Поиск endpoint WARP${code ? ` (${code})` : ""}`, ["warp", "endpoint", ...(code ? [code] : [])],
+  const find = (code) => runJob(ctx, `Поиск endpoint WARP${code ? ` (${countryName(code)})` : ""}`, ["warp", "endpoint", ...(code ? [code] : [])],
     null, { onBack: back });
   const st = (await call("warp", "status").catch(() => null)) || {};
-  const code = () => {
-    const v = cc.value.trim().toUpperCase();
-    if (v && !/^[A-Z]{2}$/.test(v)) { fail(new Error("Две латинские буквы, например DE")); return null; }
-    return v;
+  // Страна — та, что в прошлый раз (её держит и автопилот); выбирается из списка
+  let sel = /^[A-Z]{2}$/.test(st.country || "") ? st.country : "";
+  const selBtn = h("button", { class: "btn-block cfsel", "data-name": "warp-country", "aria-haspopup": "dialog" });
+  const drawSel = () => selBtn.replaceChildren(...(sel ? [flagEl(sel, 22) || icon("globe"), h("span", {}, countryName(sel))]
+    : [icon("globe"), h("span", {}, "Выбрать страну")]), icon("chevron-down"));
+  selBtn.onclick = async () => {
+    const v = await pickCfCountry(sel);
+    if (v && ctx.live()) { sel = v; drawSel(); }
   };
-  // Подбор обфускации: страна — из поля, пусто — та, что в прошлый раз (auto)
-  const obfs = () => {
-    const v = code();
-    if (v === null) return;
-    return runJob(ctx, `Подбор обфускации WARP${v ? ` (${v})` : ""}`, ["warp", "obfs", v || "auto"], null, { onBack: back });
-  };
+  drawSel();
+  // Подбор обфускации: выбранная страна, иначе та, что в прошлый раз (auto)
+  const obfs = () => runJob(ctx, `Подбор обфускации WARP${sel ? ` (${countryName(sel)})` : ""}`, ["warp", "obfs", sel || "auto"], null,
+    { onBack: back });
   ctx.put(title("🔎 Endpoint WARP"),
     h("div", { class: "card small", "data-name": "warp-obfs" }, st.obfs ? `Обфускация AmneziaWG: ${st.obfs}` : "Обфускации нет — чистый WireGuard"),
     hint("Перебирает адреса Cloudflare и ставит тот, что отвечает быстрее всех, вместе с обфускацией AmneziaWG, "
       + "с которой он прошёл. Узлы, которые DPI рвёт посреди сессии, отсеиваются."),
     btn("🌍 Любая страна", () => find(""), "btn-primary btn-block"),
-    h("label", {}, "Или страна выхода — две буквы (DE, NL, FI…)"), cc,
-    btn("🔎 Искать в этой стране", () => {
-      const v = code();
-      if (!v) return v === "" ? fail(new Error("Две латинские буквы, например DE")) : undefined;
-      return find(v);
-    }, "btn-block"),
+    h("label", {}, "Или страна выхода"), selBtn,
+    btn("🔎 Искать в этой стране", () => (sel ? find(sel) : selBtn.click()), "btn-block"),
     h("h2", {}, "WARP режут"),
     hint("Подбирает первый пакет (QUIC, DNS, STUN, SIP) и, если не прошёл ни один, — мусорные пакеты перебором. "
       + "До 15 минут; найденное — в профиль сразу."),
@@ -4537,7 +4716,7 @@ route(/^\/tunnels\/xray\/sub$/, async (ctx) => {
         new Date(s.expire * 1000).toLocaleDateString("ru-RU") + (left <= 0 ? " — истекла" : ""))) : null,
       s.set && s.insecure ? h("div", { class: "small warn" }, "▲ По http — подписку могут подменить по дороге") : null,
       s.error ? h("div", { class: "small warn" }, "▲ " + s.error) : null),
-    s.set ? h("div", { class: "actions", style: "margin-top:8px" },
+    s.set ? h("div", { class: "actions" },
       btn("🔄 Обновить сейчас", () => runJob(ctx, "Обновление подписки", ["xray", "sub", "update"], null, here)),
       btn("🗑 Убрать", () => jobAsk(ctx, "Убрать подписку? Её серверы уйдут из выходов Xray, клиенты, закреплённые за ними, — "
         + "на выход по умолчанию. Свои выходы останутся.", "Подписка убирается", ["xray", "sub", "off"]), "btn-danger")) : null,
@@ -4560,7 +4739,7 @@ route(/^\/tunnels\/tun2socks$/, async (ctx) => {
         if (!/^[A-Za-z0-9._-]+:\d{1,5}$/.test(v)) return fail(new Error("Нужен адрес вида IP:ПОРТ"));
         return runJob(ctx, "Включение tun2socks", ["t2s", "up", v]);
       }, "btn-primary btn-block")],
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       d.up ? btn("⏹ Выключить", (b) => quickAsk(b, tunnelDown("tun2socks"), "tun2socks выключен", ["t2s", "down"])) : null,
       btn("📜 Журнал", () => go("/log/tun2socks")),
       d.proxy ? btn("🗑 Удалить", (b) => quickAsk(b, "Удалить tun2socks (служба, бинарь, адрес прокси)?", "tun2socks удалён",
@@ -4688,7 +4867,7 @@ route(/^\/tunnels\/exits$/, async (ctx) => {
         quickAsk(null, `Удалить ноду ${n.name}? Её клиенты перейдут на общий выход.`, `Нода ${n.name} удалена`, ["exits", "del", n.name]) },
       icon("trash-2")))) : h("div", { class: "empty" }, "Нод нет")),
     btn("➕ Добавить ноду", () => go("/tunnels/exits/add"), "btn-block" + (nodes.length ? "" : " btn-primary")),
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       nodes.length ? btn("⚖️ Балансировка", balance) : null,
       btn("📜 Журнал", () => go("/log/exits"))),
     logBox);
@@ -4723,7 +4902,7 @@ route(/^\/tunnels\/cascade$/, async (ctx) => {
       h("div", { class: "sub" }, [x.applied ? "применено" : "записано, но в iptables нет", x.comment].filter(Boolean).join(" · "))),
     h("div", { class: "side bad" }, icon("trash-2")))) : h("div", { class: "empty" }, "Правил нет")),
     btn("➕ Добавить правило", () => go("/tunnels/cascade/add"), "btn-primary btn-block"),
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       rows.length ? btn("🔁 Переприменить", (b) => quick(b, "Правила переприменены", ["cascade", "reapply"])) : null,
       btn("🩺 Диагностика", (b) => busy(b, async () => logSheet("🩺 Каскад", (await callR(["cascade", "diag"])).log))),
       btn("📜 Журнал", () => go("/log/cascade")),
@@ -4778,7 +4957,7 @@ route(/^\/tunnels\/dns$/, async (ctx) => {
       h("div", { class: "item", onclick: () => go("/tunnels/dns/manual") }, h("div", { class: "radio" + (manual ? " on" : "") }),
         h("div", { class: "main" }, h("div", { class: "title" }, "✏️ Вручную…"),
           h("div", { class: "sub" }, manual ? cur : "имена из public-resolvers"))))] : null,
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       !inst ? btn("▶️ Включить", () => runJob(ctx, "Шифрованный DNS", ["dns", "install"]), "btn-primary") : null,
       !inst ? btn("⚠️ Принудительно", () => jobAsk(ctx, "Если на сервере работает свой DNS (Pi-hole, Unbound, bind), "
         + "перехват уведёт клиентов мимо него. Включить всё равно?", "Шифрованный DNS", ["dns", "install", "force"])) : null,
@@ -4850,7 +5029,7 @@ route(/^\/tunnels\/rudirect$/, async (ctx) => {
         quickAsk(ev.currentTarget, `Убрать ${a} из списка «${name}»?`, "Убрано", ["rudirect", "del", kind, a]) },
       h("div", { class: "main" }, h("div", { class: "title mono wrap" }, a)), h("div", { class: "side bad" }, icon("x"))))) : null,
       h("div", { class: "row", style: "gap:8px;margin-top:8px" }, inp, enterTo(add, inp)),
-      items.length > 1 ? h("div", { class: "actions", style: "margin-top:8px" }, btn("🧹 Очистить", (b) => quickAsk(b,
+      items.length > 1 ? h("div", { class: "actions" }, btn("🧹 Очистить", (b) => quickAsk(b,
         `Очистить список «${name}»?`, "Список очищен", ["rudirect", "del", kind, "all"]))) : null];
   }
   ctx.put(title("РФ напрямую"),
@@ -4867,7 +5046,7 @@ route(/^\/tunnels\/rudirect$/, async (ctx) => {
       d.xray_ru ? h("div", { class: "small muted" }, "У Xray своё «РФ напрямую» (по доменам) — работает вместе с этим.") : null,
       on && d.abroad ? h("div", { class: "small warn", "data-name": "rud-abroad", style: "padding-top:6px" }, "▲ " + rudAbroad(d.abroad)
         + " Страна определена неверно — выбери её флагом в шапке.") : null),
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       on ? btn("⏹ Выключить", (b) => quickAsk(b, "Выключить? Правило снимается — клиенты в туннеле снова пойдут через него ко всем "
         + "сайтам. Свои списки сохранятся.", "РФ напрямую выключено", ["rudirect", "off"]))
         : btn("✅ Включить", (b) => quickAsk(b, (d.abroad ? "⚠️ " + rudAbroad(d.abroad) + "\n\n" : "")
@@ -4920,7 +5099,7 @@ route(/^\/tunnels\/fail$/, async (ctx) => {
           h("button", { class: x.mode === v ? "on" : null, "data-v": v,
             onclick: (ev) => (x.mode === v ? null : set(ev.currentTarget, x, v)) }, l))));
     }),
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       rows.some((x) => x.mode === "block") ? btn("↪️ Всем напрямую", (b) => quickAsk(b, "Всем туннелям — «напрямую», как было? "
         + "Удержанные клиенты сразу пойдут с адреса сервера.", "Все туннели: напрямую", ["tunnels", "fail", "set", "all", "direct"])) : null,
       btn("📜 Журнал", () => go("/log/tunfail"))),
@@ -4958,7 +5137,7 @@ route(/^\/diag\/route(?:\/([^/]+))?$/, async (ctx, who) => {
           return h("div", { style: "padding:6px 0", "data-kind": x.kind }, h("div", { class: cls }, m + " ", h("span", { class: "mono" }, x.ip)),
             h("div", { class: "small muted wrap" }, x.note)); })),
       ...tips.map((t) => hint(t)),
-      h("div", { class: "actions", style: "margin-top:8px" },
+      h("div", { class: "actions" },
         kinds.includes("held") ? btn("🪂 Если туннель упал", () => go("/tunnels/fail")) : null,
         kinds.includes("rudirect") ? btn("🇷🇺 РФ напрямую", () => go("/tunnels/rudirect")) : null,
         btn("👤 Карточка клиента", () => go("/client/" + encodeURIComponent(d.client || sel.value))))]);
@@ -5268,21 +5447,28 @@ const setUpdate = (v) => { v = v || ""; if (v !== (S.update || "")) { S.update =
 
 route(/^\/update$/, async (ctx) => {
   const [d, me] = await Promise.all([call("update", "status"), post("/api/me", ME_BODY)]);
-  const beta = d.channel === "beta";
+  const beta = d.channel === "beta", code = d.code || "";
   setVersion(d.version);
-  // Итог проверки меняет на месте только «Доступна» и кнопку обновления —
-  // экран не перерисовывается целиком и не моргает
-  const avail = h("span"), updBox = h("div");
-  const applyLatest = (v) => {
-    setUpdate(v);
-    avail.replaceChildren(v ? h("b", { class: "ok" }, v) : h("span", { class: "muted" }, "новее нет"));
-    updBox.replaceChildren(...(v ? [btn(`⬆️ Обновить до ${v}`, () => runJob(ctx, "Обновление awg2", ["update", "install"], (res) => [
-      setVersion((res && res.version) || v),
-      h("div", { class: "card" }, kv("Установлена", (res && res.version) || v)),
-      hint("Бот обновляется отдельно — из того же канала."),
-      btn("🤖 Обновить бота", () => updateBot(ctx), "btn-primary btn-block")]), "btn-ok btn-block")] : []));
+  // Одна кнопка «Обновить»: awg2, затем бот и панель — по порядку, одной задачей.
+  // Итог проверки меняет на месте только версии и кнопку — экран не моргает
+  const avail = h("span"), botAvail = h("span"), updBox = h("div");
+  let latest = d.available || "", botNew = d.bot_available || "";
+  const upd = () => runJob(ctx, "Обновление AWG Toolza", ["update", "install"], (res) => [
+    setVersion((res && res.version) || latest || d.version),
+    h("div", { class: "card" }, kv("awg2", (res && res.version) || latest || d.version),
+      code ? kv(code === "bot" ? "Бот и панель" : "Панель", (res && res.bot) || botNew || d.bot || "?") : null),
+    code ? hint("Эта страница — ещё прежней версии: открой панель заново, чтобы загрузилась новая.") : null,
+    code ? btn("🔄 Открыть панель заново", () => location.reload(), "btn-primary btn-block") : null]);
+  const applyLatest = (v, b) => {
+    latest = v || ""; botNew = b || "";
+    setUpdate(latest);
+    avail.replaceChildren(latest ? h("b", { class: "ok" }, "→ " + latest) : h("span", { class: "muted" }, "новее нет"));
+    botAvail.replaceChildren(botNew ? h("b", { class: "ok" }, "→ " + botNew) : h("span", { class: "muted" }, "новее нет"));
+    const go = btn("⬆️ Обновить", upd, "btn-ok btn-block");
+    go.dataset.name = "update-go";
+    updBox.replaceChildren(...(latest || botNew ? [go] : []));
   };
-  applyLatest(d.available || "");
+  applyLatest(latest, botNew);
   const notes = h("div", { class: "card" }, h("div", { class: "muted small" }, "Загружаю список изменений…"));
   const loadNotes = () => call("update", "changelog").then((c) => {
     if (!ctx.live()) return;
@@ -5290,10 +5476,10 @@ route(/^\/update$/, async (ctx) => {
     // awg2 сверил CHANGELOG с кэшем проверки и, если тот отстал, спросил канал
     // заново: «Доступна» и кнопка — та же версия, что в списке и что поставится
     if (c && typeof c.available === "string") {
-      if (c.available !== (S.update || "")) applyLatest(c.available);
-    } else if (c && c.newer && !S.update) {
+      if (c.available !== latest) applyLatest(c.available, botNew);
+    } else if (c && c.newer && !latest) {
       // awg2 старее: в канале новее, а кэш не знает — проверить сейчас
-      call("update", "check").then((r) => { if (ctx.live() && r) applyLatest(r.newer ? r.latest : ""); }).catch(() => {});
+      call("update", "check").then((r) => { if (ctx.live() && r) applyLatest(r.newer ? r.latest : "", r.bot_available); }).catch(() => {});
     }
   })
     .catch(() => { if (ctx.live()) notes.replaceChildren(h("div", { class: "muted small" }, "Список изменений недоступен — нет связи с GitHub")); });
@@ -5301,9 +5487,10 @@ route(/^\/update$/, async (ctx) => {
   async function check(b) {
     await busy(b, async () => {
       const r = await call("update", "check");
-      applyLatest(r.newer ? r.latest : "");
+      applyLatest(r.newer ? r.latest : "", r.bot_available);
       haptic();
-      toast(r.newer ? `⬆️ Доступна ${r.latest}` : `Обновлений нет — в канале ${r.latest}`, 3000);
+      const what = [r.newer ? `awg2 ${r.latest}` : "", r.bot_available ? `бот ${r.bot_available}` : ""].filter(Boolean).join(" и ");
+      toast(what ? `⬆️ Доступно: ${what}` : `Обновлений нет — в канале ${r.latest}`, 3000);
       loadNotes();
     });
   }
@@ -5320,20 +5507,20 @@ route(/^\/update$/, async (ctx) => {
     });
   }
   ctx.put(title("⬆️ Обновление"),
-    h("div", { class: "card" },
-      kv("awg2", d.version || "?"),
+    h("div", { class: "card", "data-name": "versions" },
+      kv("awg2", h("span", {}, d.version || "?", " ", avail)),
+      code ? kv(code === "bot" ? "Бот и панель" : "Панель", h("span", {}, d.bot || me.bot || "?", " ", botAvail)) : null,
       kv("Канал", beta ? "🧪 бета — ранние сборки" : "стабильный"),
-      kv("Доступна", avail),
-      kv("Бот", me.bot || "?"),
       h("div", { class: "muted small" }, d.repo || "")),
     updBox,
-    h("div", { class: "actions", style: "margin-top:8px" },
+    h("div", { class: "actions" },
       btn("🔎 Проверить", check),
-      btn("🤖 Обновить бота", () => updateBot(ctx)),
-      btn("♻️ Переустановить", () => jobAsk(ctx, "Поставить версию из канала поверх текущей? Если в канале версия старше — это откат.",
-        "Переустановка awg2", ["update", "install", "force"], (res) => [setVersion(res && res.version)])),
+      btn("♻️ Переустановить", () => jobAsk(ctx, "Поставить awg2, бота и панель из канала поверх текущих? Если в канале версия старше — это откат.",
+        "Переустановка AWG Toolza", ["update", "install", "force"], (res) => [setVersion(res && res.version),
+          code ? btn("🔄 Открыть панель заново", () => location.reload(), "btn-primary btn-block") : null])),
       btn(beta ? "🔀 На стабильный" : "🧪 Бета-канал", channel)),
-    hint("«Переустановить» — заново из текущего канала, даже без новой версии."),
+    hint("«Обновить» — awg2, затем бот и панель, по порядку; панель перезапустится и покажет итог. "
+      + "«Переустановить» — всё заново из текущего канала, даже без новой версии."),
     notes);
 });
 

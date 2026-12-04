@@ -598,6 +598,23 @@ warp_obfs_line() {
   echo
 }
 
+# Дата-центр Cloudflare по коду из cdn-cgi/trace: FRA → «Frankfurt, Германия (FRA)»;
+# неизвестный код — как есть (таблица — в помощнике, py colo)
+colo_label() {
+  local city="" cc="" name=""
+  [[ "${1:-}" =~ ^[A-Z]{3}$ ]] || { printf '%s' "${1:-}"; return 0; }
+  IFS=$'\t' read -r city cc name < <(py colo "$1" 2>/dev/null) || true
+  if [[ -n "$city" ]]; then printf '%s, %s (%s)' "$city" "${name:-$cc}" "$1"; else printf '%s' "$1"; fi
+}
+
+# Страна по коду: DE → «Германия (DE)»; нет в таблице — код
+cc_label() {
+  local cc="" name=""
+  [[ "${1:-}" =~ ^[A-Z]{2}$ ]] || { printf '%s' "${1:-}"; return 0; }
+  IFS=$'\t' read -r cc name < <(py colo-find "$1" 2>/dev/null) || true
+  if [[ "$cc" == "$1" && -n "$name" ]]; then printf '%s (%s)' "$name" "$1"; else printf '%s' "$1"; fi
+}
+
 # Страна поиска: две буквы — запомнить (её держит и автопилот), пусто — любая,
 # auto — запомненная. Итог — в WS_CC.
 WS_CC=""
@@ -668,7 +685,7 @@ warp_endpoint_best() {
     rc=$?
     (( rc == 1 )) || return "$(( rc ? 1 : 0 ))"
   done
-  err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $WS_CC} — его вывод:"
+  err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $(cc_label "$WS_CC")} — его вывод:"
   _warpscout_tail <<< "$WS_OUT"
   info "WARP при этом может работать и на текущем endpoint. Не помогает — «Подобрать обфускацию»"
   return 1
@@ -684,7 +701,7 @@ warp_obfs_find() {  # [страна|auto]
   _warp_country "${1:-auto}" || return 1
   _warpscout_ready || return 1
   for g in "${WARP_I1_KINDS[@]}"; do
-    info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $WS_CC} (минута-две)..."
+    info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $(cc_label "$WS_CC")} (минута-две)..."
     _warp_scan_apply -gen-i1 "$g" ${WS_CC:+-country "$WS_CC"}
     rc=$?
     (( rc == 0 )) && { ok "Подошёл первый пакет «$g»"; return 0; }
@@ -722,15 +739,38 @@ warp_endpoint_set() {  # ip:порт
   ok "Endpoint: $1"
 }
 
+# Страна выхода WARP в меню: название, город или код (Германия, Frankfurt, DE),
+# Enter — любая. Несколько совпадений — выбор номером. Итог — код в WARP_ASKED_CC
+WARP_ASKED_CC=""
+warp_ask_country() {
+  local q rows=() i c
+  while true; do
+    WARP_ASKED_CC=""
+    read_line q "${C}  Страна выхода — название, город или код (Enter — любая): ${N}"
+    [[ -n "${q// /}" ]] || return 0
+    mapfile -t rows < <(py colo-find "$q" 2>/dev/null)
+    case ${#rows[@]} in
+      0) warn "Не нашлось: «$q» — напиши иначе (Германия, Frankfurt, DE)"; continue ;;
+      1) WARP_ASKED_CC="${rows[0]%%$'\t'*}"; info "Страна: ${rows[0]#*$'\t'} (${WARP_ASKED_CC})"; return 0 ;;
+    esac
+    (( ${#rows[@]} <= 30 )) || { warn "Нашлось ${#rows[@]} — уточни запрос"; continue; }
+    for i in "${!rows[@]}"; do printf "  %2d) %s ${D}%s${N}\n" "$((i + 1))" "${rows[$i]#*$'\t'}" "${rows[$i]%%$'\t'*}"; done
+    read_choice c "${C}  Номер (0 — искать иначе): ${N}" 0 "${#rows[@]}" 0
+    (( c )) || continue
+    WARP_ASKED_CC="${rows[$((c - 1))]%%$'\t'*}"
+    return 0
+  done
+}
+
 warp_find_endpoint() {
-  local c country rep lines=() i out ip
+  local c rep lines=() i out ip
   [[ "$(warp_backend)" == wg ]] || { warn "Только для бэкенда wg"; return 0; }
   echo -e "  ${C}1)${N} Найти лучший и применить"
   echo -e "  ${C}2)${N} Показать список и выбрать"
   read_choice c "${C}  Выбор [1-2] (Enter = 1): ${N}" 1 2 1
   if [[ "$c" == 1 ]]; then
-    read_line country "${C}  Страна выхода (DE,NL..., Enter — любая): ${N}"
-    warp_endpoint_best "$country"
+    warp_ask_country
+    warp_endpoint_best "$WARP_ASKED_CC"
     return
   fi
   _warpscout_ready || return 1
@@ -763,7 +803,7 @@ warp_autopilot() {  # on|off
       unit_active awg-warp-healthcheck.timer || warp_health_on >/dev/null || return 1
       _warp_health_emit || return 1
       ok "Автопилот включён: WARP перестал отвечать — клиенты напрямую, а он ищет другой узел$(
-        [[ -s "$WARP_SCOUT_COUNTRY" ]] && echo " в стране $(cat "$WARP_SCOUT_COUNTRY")") и возвращает WARP" ;;
+        [[ -s "$WARP_SCOUT_COUNTRY" ]] && echo " в стране $(cc_label "$(cat "$WARP_SCOUT_COUNTRY")")") и возвращает WARP" ;;
     off) rm -f "$WARP_AUTOPILOT"; ok "Автопилот выключен" ;;
     *) err "Автопилот: on | off"; return 1 ;;
   esac
@@ -804,11 +844,13 @@ warp_status() {
     trace=$(curl -4 -s --max-time 4 --interface "$WARP_IF" https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
     st=$(sed -n 's/^warp=//p' <<< "$trace"); colo=$(sed -n 's/^colo=//p' <<< "$trace"); wip=$(sed -n 's/^ip=//p' <<< "$trace")
     case "$st" in
-      plus) echo -e "  Туннель   : ${G}● Warp+${N} ${D}$colo${N}" ;;
-      on)   echo -e "  Туннель   : ${G}● WARP${N} ${D}$colo${N}" ;;
+      plus) echo -e "  Туннель   : ${G}● Warp+${N}" ;;
+      on)   echo -e "  Туннель   : ${G}● WARP${N}" ;;
       "")   echo -e "  Туннель   : ${R}▲ Cloudflare не отвечает${N}" ;;
       *)    echo -e "  Туннель   : ${Y}▲ интерфейс есть, трафик мимо WARP ($st)${N}" ;;
     esac
+    # Дата-центр Cloudflare, через который сейчас выходит WARP (город и страна)
+    [[ ( "$st" == on || "$st" == plus ) && -n "$colo" ]] && echo -e "  Дата-центр: ${W}$(colo_label "$colo")${N}"
     [[ -n "$wip" ]] && echo -e "  Внешний IP: ${C}$wip${N}"
     n=$(grep -c . "$WARP_PEERS" 2>/dev/null || true); total=$(clients_name_ip | wc -l)
     echo -e "  Клиентов  : ${W}${n:-0}${N} из $total через WARP"
@@ -825,7 +867,7 @@ warp_status() {
     else echo -e "  Обфускация: ${D}нет — чистый WireGuard${N}"; fi
     if [[ -f "$WARP_AUTOPILOT" ]]; then
       cc=$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null || true)
-      echo -e "  Автопилот : ${G}● вкл${N} ${D}${cc:+страна $cc}${cc:-любая страна}${N}"
+      echo -e "  Автопилот : ${G}● вкл${N} ${D}${cc:+страна $(cc_label "$cc")}${cc:-любая страна}${N}"
     else echo -e "  Автопилот : ${D}○ выкл${N}"; fi
   fi
 }

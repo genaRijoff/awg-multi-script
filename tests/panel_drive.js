@@ -1178,7 +1178,7 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
       if (body.includes('["warp","status"]')) return r.fulfill({ contentType: "application/json", body: JSON.stringify({
         ok: true, rc: 0, data: { backend: "wg", configured: true, up: true, scout: "0.13.2", health: true, autopilot: false,
           country: "DE", obfs: "Jc 6 · Jmin 10 · Jmax 50 · I1" }, log: "  Туннель : ● WARP FRA\n" }) });
-      if (body.includes('"scout-update"') || body.includes('"autopilot"') || body.includes('"obfs"')) {
+      if (body.includes('"scout-update"') || body.includes('"autopilot"') || body.includes('"obfs"') || body.includes('"endpoint"')) {
         sent.push(body);
         if (body.includes('"autopilot"')) return r.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, rc: 0, data: null, log: "" }) });
       }
@@ -1194,15 +1194,40 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
       await page.waitForSelector("text=сейчас 0.13.2");
       await shot("31b-warp-scout");
       // Автопилот: переключатель с страной поиска в подписи → «warp autopilot on»
-      await page.waitForSelector("[data-name=warp-autopilot] >> text=в стране DE");
+      await page.waitForSelector("[data-name=warp-autopilot] >> text=в стране Германия");
       await page.click("[data-name=warp-autopilot] .item");
       await page.waitForFunction(() => document.querySelector("[data-name=warp-autopilot] .switch.on"));
       if (!sent.some((b) => b.includes('["warp","autopilot","on"]'))) throw new Error("автопилот не ушёл в awg2: " + sent.join(" "));
-      // Экран endpoint: текущая обфускация и «Подобрать обфускацию» (страна пустая → auto)
+      // Экран endpoint: текущая обфускация; страна — прошлая (DE), «Подобрать обфускацию» — в ней
       await nav("/tunnels/warp/endpoint", R + "[data-name=warp-obfs] >> text=Jc 6 · Jmin 10 · Jmax 50");
+      await page.waitForSelector("[data-name=warp-country] >> text=Германия");
+      if (!await page.$("[data-name=warp-country] svg.flag")) throw new Error("у страны нет флага");
       await page.click("button:has-text('Подобрать обфускацию')");
       await page.waitForFunction(() => /Подбор обфускации WARP/.test(document.body.textContent));
-      if (!sent.some((b) => b.includes('["warp","obfs","auto"]'))) throw new Error("подбор не ушёл в awg2: " + sent.join(" "));
+      if (!sent.some((b) => b.includes('["warp","obfs","DE"]'))) throw new Error("подбор не ушёл в awg2: " + sent.join(" "));
+      // Выбор страны: лист с поиском по названию, городу (кириллица — транслитом) и коду
+      await nav("/tunnels/warp/endpoint", R + "[data-name=warp-country] >> text=Германия");
+      await page.click("[data-name=warp-country]");
+      const pk = "[data-name=cf-country-pick]";
+      await page.waitForSelector(pk + " .cpi[data-cc=DE].on");
+      const cpis = () => page.$$eval(pk + " .cpi", (b) => b.map((x) => x.dataset.cc).join(","));
+      if ((await page.$$(pk + " .cpi")).length < 100) throw new Error("стран в списке: " + (await cpis()));
+      await page.fill(pk + " input[type=search]", "франкф");
+      await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 1, pk + " .cpi");
+      if (await cpis() !== "DE") throw new Error("франкф: " + await cpis());
+      await page.fill(pk + " input[type=search]", "ам");
+      await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 3, pk + " .cpi");
+      if (await cpis() !== "BR,JO,NL") throw new Error("ам: " + await cpis());
+      await page.fill(pk + " input[type=search]", "zz");
+      await page.waitForSelector(pk + " >> text=Ничего не нашлось");
+      await page.fill(pk + " input[type=search]", "nl");
+      await page.click(pk + " .cpi[data-cc=NL]");
+      await page.waitForSelector(pk, { state: "hidden" });
+      await page.waitForSelector("[data-name=warp-country] >> text=Нидерланды");
+      await shot("31c-warp-country");
+      await page.click("button:has-text('Искать в этой стране')");
+      await page.waitForFunction(() => /Поиск endpoint WARP \(Нидерланды\)/.test(document.body.textContent));
+      if (!sent.some((b) => b.includes('["warp","endpoint","NL"]'))) throw new Error("поиск не ушёл в awg2: " + sent.join(" "));
       await nav("/tunnels/warp", R + "button:has-text('Обновить скаут')");
       await page.click("button:has-text('Обновить скаут')");
       await page.waitForFunction(() => /Обновление warpscout/.test(document.body.textContent));
@@ -1713,8 +1738,11 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
   await step("проверка обновлений — на месте, экран не перерисовывается", async () => {
     await page.evaluate(() => { document.querySelector("#app h1").dataset.keep = "1"; });
     await page.click("button:has-text('Проверить')");
-    await page.waitForSelector(".toast >> text=Доступна v9.9.9");
-    await page.waitForSelector("button:has-text('Обновить до v9.9.9')");
+    await page.waitForSelector(".toast >> text=/Доступно: awg2 v9\\.9\\.9/");
+    // Одна кнопка «Обновить» — awg2, затем бот и панель; новая версия — рядом с установленной
+    await page.waitForSelector("[data-name=update-go]");
+    await page.waitForSelector("[data-name=versions] >> text=→ v9.9.9");
+    if (await page.$("#app button:has-text('Обновить бота')")) throw new Error("на экране обновления осталась отдельная кнопка бота");
     if (!await page.$("#app h1[data-keep]")) throw new Error("экран обновления перерисовался целиком");
     // Список изменений из CHANGELOG.md канала — разметка без innerHTML
     await page.waitForSelector(".chlog-h >> text=Что нового в v9.9.9");
@@ -1724,32 +1752,71 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     if (await page.locator(".chlog-v >> text=v1.1.1").count()) throw new Error("в списке изменений — уже установленная версия");
     await shot("48-update-available");
   });
-  await step("обновление: шкала по этапам журнала, в конце — 100% и зелёная", async () => {
+  await step("обновление: анимация по этапам журнала, связь пропала — «жду связь», в конце — 100% и готово", async () => {
     // Задача подставная: настоящее обновление заменило бы awg2 стенда
     const ver = await page.evaluate(() => S.version);
-    const steps = [["running", "→ Канал: стабильный\n"], ["running", "→ Прежняя версия: /usr/local/bin/awg2.bak\n"],
-      ["done", "√ Установлено: " + ver + "\n"]];
+    // null — бот перезапускается: запрос не доходит, задача на сервере идёт дальше
+    const steps = [["running", "→ Канал: стабильный\n"], ["running", "→ Прежняя версия: /usr/local/bin/awg2.bak\n√ Установлено: " + ver + "\n"],
+      ["running", "→ Бот и панель: 3.4.65 → 3.4.66\n→ Зависимости Python...\n"], null, null, null,
+      ["done", "→ Код и зависимости: /opt/awg-bot\n√ Бот перезапущен на новом коде\n"]];
     let i = 0;
     await page.route("**/api/job", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, data: { id: "fake1" } }) }));
     await page.route("**/api/job/status", (r) => {
-      const [state, log] = steps[Math.min(i, steps.length - 1)]; i++;
+      const cur = steps[Math.min(i, steps.length - 1)]; i++;
+      if (!cur) return r.abort();
+      const [state, log] = cur;
       r.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, data:
         { state, log, offset: i, ok: state === "done", data: { version: ver } } }) });
     });
     try {
-      await page.click("button:has-text('Обновить до v9.9.9')");
-      await page.waitForSelector(".jobhead .jbar");
-      await page.waitForFunction(() => +document.querySelector(".jbar").getAttribute("aria-valuenow") >= 75, null, { timeout: 15000 });
-      await page.waitForSelector(".jobhead .jbar.ok[aria-valuenow='100']", { timeout: 15000 });
+      await page.click("[data-name=update-go]");
+      // По умолчанию — кольцо; тонкой шкалы у «Обновить» нет
+      await page.waitForSelector("[data-name=upd-anim].ua--ring");
+      if (await page.$(".jobhead .jbar")) throw new Error("у «Обновить» и анимация, и шкала");
+      await page.waitForFunction(() => +document.querySelector("[data-name=upd-anim]").getAttribute("aria-valuenow") >= 45, null, { timeout: 15000 });
+      await page.waitForSelector("[data-name=upd-anim].wait", { timeout: 15000 });
+      await page.waitForSelector(".jobhead .jt >> text=жду связь");
+      const waitPct = +await page.getAttribute("[data-name=upd-anim]", "aria-valuenow");
+      if (waitPct >= 85) throw new Error("без связи шкала ушла за следующий этап: " + waitPct);
+      await shot("48a-update-wait");
+      await page.waitForSelector("[data-name=upd-anim].done[aria-valuenow='100']", { timeout: 15000 });
+      if (await page.$("[data-name=upd-anim].wait")) throw new Error("связь вернулась, а «жду связь» осталось");
+      // Конфетти по умолчанию — и у кольца
+      await page.waitForSelector("[data-name=upd-anim] .ua-conf i", { state: "attached" });
       await page.waitForSelector(".jobhead .jt >> text=/^100% · /");
-      await shot("48a-update-bar");
+      await shot("48a-update-done");
     } finally {
       // Подмена задач — только для этого шага: иначе следующие задачи получили бы её ответы
       await page.unroute("**/api/job"); await page.unroute("**/api/job/status");
     }
     const r = await page.evaluate(() => [jobReached(JOB_STAGES["bot update"], "Скачиваю код бота\nЗависимости Python..."),
-      jobReached(JOB_STAGES["bot update"], "")]);
-    if (JSON.stringify(r) !== "[[30,75],[0,5]]") throw new Error("этапы обновления бота: " + JSON.stringify(r));
+      jobReached(JOB_STAGES["bot update"], ""), jobReached(JOB_STAGES["update install"], "Установлено: v1\nБот и панель: 1 → 2"),
+      jobReached(JOB_STAGES["update install"], "Бот и панель — уже последние (3.4.65)")]);
+    if (JSON.stringify(r) !== "[[30,75],[0,5],[45,52],[96,100]]") throw new Error("этапы обновления: " + JSON.stringify(r));
+    await nav("/update", "text=Канал");
+  });
+  await step("тема: анимация обновления — кольцо, конвейер или волна, с предпросмотром", async () => {
+    await page.click(".top button[aria-label='Тема']");
+    const pick = ".drawer.on [data-name=upd-anim-pick]";
+    await page.waitForSelector(pick + " button[data-v=ring].on");
+    await page.waitForSelector(".drawer.on .ua-prev .ua--ring");
+    await page.click(pick + " button[data-v=wave]");
+    await page.waitForSelector(".drawer.on .ua-prev .ua--wave");
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("awg-look") || "{}").upd);
+    if (saved !== "wave") throw new Error("выбор не запомнился: " + saved);
+    await page.click(pick + " button[data-v=line]");
+    await page.waitForSelector(".drawer.on .ua-prev .ua--line");
+    await page.click(pick + " button[data-v=ring]");
+    await page.waitForSelector(".drawer.on .ua-prev .ua--ring");
+    // Конфетти в конце — переключатель, по умолчанию включён, выбор запоминается
+    const cf = ".drawer.on [data-name=upd-confetti]";
+    await page.waitForSelector(cf + "[aria-checked=true]");
+    await page.click(cf);
+    await page.waitForSelector(cf + "[aria-checked=false]");
+    if (await page.evaluate(() => JSON.parse(localStorage.getItem("awg-look") || "{}").confetti) !== false) throw new Error("конфетти: выбор не запомнился");
+    await page.click(cf);
+    await page.waitForSelector(cf + "[aria-checked=true]");
+    await page.keyboard.press("Escape");
     await nav("/update", "text=Канал");
   });
   await step("стрелка ↑ у версии в шапке", async () => {

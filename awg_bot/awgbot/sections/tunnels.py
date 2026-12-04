@@ -133,7 +133,8 @@ async def warp_screen(cb: CallbackQuery, state: FSMContext, arg: str = "") -> No
         hints.append("🔎 Поиск endpoint — лучший узел Cloudflare вместе с обфускацией AmneziaWG, с которой он прошёл")
         hints.append("🎭 Обфускация — подобрать, когда WARP режут: первый пакет (QUIC, DNS, STUN, SIP), потом перебор, до 15 минут")
         hints.append("🛩 Автопилот — WARP замолчал: клиенты напрямую, а он ищет другой узел"
-                     + (f" в стране {esc(d['country'])}" if d.get("country") else "") + " и возвращает WARP")
+                     + (f" в стране {esc(d.get('country_label') or d['country'])}" if d.get("country") else "")
+                     + " и возвращает WARP")
         hints.append("🔄 Обновить скаут — последняя версия warpscout для поиска endpoint"
                      + (f" (сейчас {esc(d['scout'])})" if d.get("scout") else ""))
     await ui.render(cb, "<b>☁️ WARP (Cloudflare)</b>\n" + ui.pre(r.log, 1500, tail=False)
@@ -239,19 +240,57 @@ async def _warp_import_answer(msg: Message, state: FSMContext, ctx: ask.Ctx) -> 
     await ui.result(msg, await api.call("warp", "import", stdin=text), "Импорт профиля WARP", "warp")
 
 
+def _flag(cc: str) -> str:
+    """DE → 🇩🇪: флаг из букв кода рисует сам Telegram."""
+    return "".join(chr(0x1F1E6 + ord(c) - 65) for c in cc) if re.fullmatch(r"[A-Z]{2}", cc) else "🌍"
+
+
+EP_MAX = 24             # найденных стран кнопками; больше — просим уточнить
+
+
 @warp("ep")
 async def _warp_ep(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
-    await ask.ask(cb, state, "warp_ep", "Страна выхода — две буквы (<code>DE</code>, <code>NL</code>) "
-                                        "или любая.", "warp", [("🌍 Любая страна", warp.data("epgo"))])
+    # Страна — из списка дата-центров Cloudflare: название, город или код; прошлая — кнопкой
+    d = await api.data("warp", "status", default={}) or {}
+    last = str(d.get("country") or "")
+    buttons = [("🌍 Любая страна", warp.data("epgo"))]
+    if re.fullmatch(r"[A-Z]{2}", last):
+        buttons.append((f"{_flag(last)} {(d.get('country_label') or last).split(' (')[0]}", warp.data("epc", last)))
+    await ask.ask(cb, state, "warp_ep", "<b>🔎 Страна выхода WARP</b>\nНапиши страну, город или код: "
+                                        "<code>Германия</code>, <code>Frankfurt</code>, <code>DE</code>.", "warp", buttons)
 
 
 @ask.on("warp_ep")
 async def _warp_ep_answer(msg: Message, state: FSMContext, ctx: ask.Ctx) -> None:
-    cc = ask.text_of(msg).upper()
-    if not re.fullmatch(r"[A-Z]{2}", cc):
-        await ask.retry(msg, state, ctx, "Две латинские буквы, например DE")
+    words = ask.text_of(msg).split()[:6]
+    rows = await api.data("warp", "countries", *words, default=None) if words else []
+    if rows is None:
+        await ask.retry(msg, state, ctx, "Список стран не получен — попробуй ещё раз")
         return
-    await jobs.start(msg, f"Поиск endpoint WARP ({cc})", "warp", "endpoint", cc, back_to="warp")
+    rows = [r for r in rows if isinstance(r, dict) and re.fullmatch(r"[A-Z]{2}", str(r.get("cc") or ""))]
+    if not rows:
+        await ask.retry(msg, state, ctx, "Не нашлось — напиши иначе: страну, город или код")
+        return
+    if len(rows) == 1:
+        r = rows[0]
+        await jobs.start(msg, f"Поиск endpoint WARP ({r.get('name') or r['cc']})", "warp", "endpoint", r["cc"],
+                         back_to="warp")
+        return
+    more = len(rows) > EP_MAX
+    await ui.render(msg, f"<b>🔎 Страна выхода WARP</b>\nНашлось: {len(rows)}. Выбери"
+                         + (f" — показаны первые {EP_MAX}, уточни запрос, чтобы увидеть остальные." if more else "."),
+                    ui.kb([(f"{_flag(r['cc'])} {r.get('name') or r['cc']}", warp.data("epc", r["cc"])) for r in rows[:EP_MAX]],
+                          ("🔎 Искать иначе", warp.data("ep")), ui.back("warp")))
+
+
+@warp("epc")
+async def _warp_ep_country(cb: CallbackQuery, state: FSMContext, cc: str) -> None:
+    if not re.fullmatch(r"[A-Z]{2}", cc):
+        await _warp_ep(cb, state, "")
+        return
+    rows = await api.data("warp", "countries", cc, default=[]) or []
+    name = next((r.get("name") for r in rows if isinstance(r, dict) and r.get("cc") == cc), "") or cc
+    await jobs.start(cb, f"Поиск endpoint WARP ({name})", "warp", "endpoint", cc, back_to="warp")
 
 
 @warp("epgo")

@@ -837,7 +837,10 @@ async def run():
         prog.kind(("update", "install")) == "update" and prog.kind(("update", "install", "force")) == "update"
         and prog.kind(("bot", "update")) == "bot" and prog.kind(("server", "install")) == "")
     chk("шкала: этап по журналу и следующий", prog.reached("bot", "→ Скачиваю код бота\n→ Зависимости Python...") == (30, 75)
-        and prog.reached("update", "") == (0, 10) and prog.reached("update", "√ Установлено: v1") == (92, 100))
+        and prog.reached("update", "") == (0, 5) and prog.reached("update", "√ Установлено: v1") == (38, 45))
+    chk("шкала «Обновить»: после awg2 — бот и панель тем же журналом",
+        prog.reached("update", "√ Установлено: v1\n→ Бот и панель: 3.4.65 → 3.4.66\n→ Зависимости Python") == (62, 85)
+        and prog.reached("update", "→ Бот и панель — уже последние (3.4.65)") == (96, 100))
     pct, steps = 0.0, []
     for _ in range(60):
         pct = prog.creep(pct, 30, 75)
@@ -845,6 +848,43 @@ async def run():
     chk("шкала: к следующему этапу понемногу, не дальше него и не назад",
         steps[0] >= 30 and all(b >= a for a, b in zip(steps, steps[1:])) and max(steps) <= 74 and steps[-1] > 70, steps[-3:])
     chk("шкала текстом", prog.bar(50) == "▓▓▓▓▓▓░░░░░░ 50%" and prog.bar(100).startswith("▓" * 12), prog.bar(50))
+
+    print("Обновление одной кнопкой")
+    from awgbot.sections import system as sysmod
+    UPD = {"version": "v1.2.0", "channel": "stable", "available": "v1.2.1", "code": "bot", "bot": "3.4.65",
+           "bot_available": "3.4.66"}
+    real_call_u, real_js, started_u = botapi.call, sysmod.jobs.start, []
+
+    async def upd_call(*args, **kw):
+        if args[:2] == ("update", "status"):
+            return botapi.Result(True, 0, dict(UPD), "", "")
+        return await real_call_u(*args, **kw)
+
+    async def fake_js(target, title, *args, **kw):
+        started_u.append((title, args, kw))
+    botapi.call, sysmod.jobs.start = upd_call, fake_js
+    try:
+        botapi._cache.clear()
+        text, buttons = screen(await press("upd"))
+        chk("«Обновление»: awg2 и бот с панелью — установленные и новые, одна кнопка «⬆️ Обновить»",
+            "awg2: <b>v1.2.0</b> → <b>v1.2.1</b>" in text and "Бот и панель: <b>3.4.65</b> → <b>3.4.66</b>" in text
+            and ("⬆️ Обновить", "upd:go") in buttons and not any("бота" in t for t, _ in buttons), [text, buttons])
+        await press("upd:go")
+        chk("«⬆️ Обновить» — одна задача update install, без отдельного шага «обновить бота»",
+            started_u and started_u[-1][0] == "Обновление AWG Toolza" and started_u[-1][1] == ("update", "install")
+            and "ok_buttons" not in started_u[-1][2], started_u)
+        UPD.update(available="", bot_available="3.4.66")
+        botapi._cache.clear()
+        text, buttons = screen(await press("upd"))
+        chk("новее только бот — кнопка всё равно есть", ("⬆️ Обновить", "upd:go") in buttons and "→ <b>3.4.66</b>" in text,
+            [text, buttons])
+        UPD.update(bot_available="")
+        botapi._cache.clear()
+        _, buttons = screen(await press("upd"))
+        chk("всё последнее — кнопки «Обновить» нет", ("⬆️ Обновить", "upd:go") not in buttons, buttons)
+    finally:
+        botapi.call, sysmod.jobs.start = real_call_u, real_js
+        botapi._cache.clear()
 
     print("Случайное имя клиента")
     from awgbot.sections import clients as clmod
@@ -1199,7 +1239,8 @@ async def run():
     async def warp_call(*args, **kw):
         if args[:2] == ("warp", "status"):
             return botapi.Result(True, 0, {"backend": "wg", "configured": True, "up": True, "scout": "0.13.2",
-                                           "autopilot": WARP_AP[0], "country": "DE", "obfs": "Jc 6 · Jmin 10 · Jmax 50 · I1"},
+                                           "autopilot": WARP_AP[0], "country": "DE", "country_label": "Германия (DE)",
+                                           "obfs": "Jc 6 · Jmin 10 · Jmax 50 · I1"},
                                  "  Туннель : ● WARP FRA", "")
         if args[:2] == ("warp", "autopilot"):
             WARP_AP[0] = args[2] == "on"
@@ -1220,11 +1261,32 @@ async def run():
             ("🔄 Обновить скаут", "warp:scout") in buttons and "сейчас 0.13.2" in text, [text, buttons])
         chk("экран WARP: «🎭 Обфускация» и автопилот (выключен), в подсказке — страна поиска",
             ("🎭 Обфускация", "warp:obfs") in buttons and ("⬜️ Автопилот", "warp:ap:on") in buttons
-            and "в стране DE" in text, [text, buttons])
+            and "в стране Германия (DE)" in text, [text, buttons])
         text, buttons = screen(await press("warp:ap:on"))
         chk("автопилот включается кнопкой — экран обновлён", ("✅ Автопилот", "warp:ap:off") in buttons and WARP_AP[0], buttons)
         await press("warp:obfs")
         chk("«🎭 Обфускация» — задача «warp obfs auto»", started and started[-1][1] == ("warp", "obfs", "auto"), started)
+        # Поиск endpoint: страна — названием, городом или кодом; прошлая — кнопкой с флагом
+        text, buttons = screen(await press("warp:ep"))
+        chk("страна endpoint: «Любая» и прошлая страна кнопкой (флаг и название)",
+            ("🌍 Любая страна", "warp:epgo") in buttons and ("🇩🇪 Германия", "warp:epc:DE") in buttons
+            and "Frankfurt" in text, [text, buttons])
+        await say("франкф")
+        chk("город по-русски (транслитом) — одна страна, поиск сразу", started[-1] == ("Поиск endpoint WARP (Германия)",
+                                                                                    ("warp", "endpoint", "DE")), started[-1:])
+        await press("warp:ep")
+        text, buttons = screen(await say("ам"))
+        chk("несколько стран — кнопки с флагами и «Искать иначе»",
+            [b for b in buttons if b[1].startswith("warp:epc:")] == [("🇧🇷 Бразилия", "warp:epc:BR"), ("🇯🇴 Иордания", "warp:epc:JO"),
+                                                                    ("🇳🇱 Нидерланды", "warp:epc:NL")]
+            and ("🔎 Искать иначе", "warp:ep") in buttons and "Нашлось: 3" in text, [text, buttons])
+        await press("warp:epc:NL")
+        chk("кнопка страны — поиск в ней", started[-1] == ("Поиск endpoint WARP (Нидерланды)", ("warp", "endpoint", "NL")),
+            started[-1:])
+        await press("warp:ep")
+        text, _ = screen(await say("zz"))
+        chk("не нашлось — переспрашивает", "Не нашлось" in text and "Frankfurt" in text, text)
+        await press("warp")
     finally:
         botapi.call = real_call
         tunmod.jobs.start = real_jobs_start

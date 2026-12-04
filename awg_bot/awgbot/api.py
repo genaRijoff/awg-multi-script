@@ -47,7 +47,7 @@ class Result:
 # задача) сбрасывает кэш, так что после изменений данные свежие.
 CACHE_TTL = float(os.environ.get("AWG_API_CACHE_TTL", 5))
 CACHED = {("status",), ("version",), ("server", "info"), ("tunnels", "status"), ("xray", "status"),
-          ("exits", "status"), ("warp", "status"), ("dns", "status"), ("t2s", "status"), ("wgobf", "status"),
+          ("exits", "status"), ("warp", "status"), ("warp", "countries"), ("dns", "status"), ("t2s", "status"), ("wgobf", "status"),
           ("clients", "list"), ("bot", "status"), ("cert", "status"), ("update", "status"), ("mimicry",),
           ("traffic", "daily"), ("backup", "list"), ("entry", "list")}
 _cache: dict[tuple[str, ...], tuple[float, "Result"]] = {}

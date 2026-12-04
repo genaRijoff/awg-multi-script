@@ -14,6 +14,7 @@ import re
 import struct
 import sys
 import time
+import unicodedata
 import urllib.parse
 
 
@@ -3025,6 +3026,567 @@ def cmd_api_jobs(jobs_dir, *active_ids):
     print(json.dumps(rows, ensure_ascii=False))
 
 
+# ── Дата-центры Cloudflare ────────────────────────────────
+# colo из cdn-cgi/trace (FRA, AMS…) → город и страна: статус WARP по-человечески
+# и выбор страны поиска узла по названию, городу или коду. Данные — списки
+# speed.cloudflare.com/locations и cloudflarestatus.com (по сборке
+# Netrvin/cloudflare-colo-list, MIT), декабрь 2026; названия стран — по-русски.
+CF_COLOS = """
+AAE DZ Annaba
+ABJ CI Abidjan
+ABQ US Albuquerque
+ACC GH Accra
+ACX CN Xingyi
+ADB TR Izmir
+ADD ET Addis Ababa
+ADL AU Adelaide
+AGR IN Agra
+AIP IN Jalandhar
+AKL NZ Auckland
+AKX KZ Aktobe
+ALA KZ Almaty
+ALG DZ Algiers
+AMD IN Ahmedabad
+AMM JO Amman
+AMS NL Amsterdam
+ANC US Anchorage
+ARI CL Arica
+ARN SE Stockholm
+ARU BR Aracatuba
+ASK CI Yamoussoukro
+ASU PY Asunción
+ATH GR Athens
+ATL US Atlanta
+AUS US Austin
+AVA CN Anshun
+BAH BH Manama
+BAQ CO Barranquilla
+BBI IN Bhubaneswar
+BCN ES Barcelona
+BDQ IN Jamnagar
+BEG RS Belgrade
+BEL BR Belém
+BEY LB Beirut
+BGI BB Bridgetown
+BGR US Bangor
+BGW IQ Baghdad
+BKK TH Bangkok
+BLR IN Bangalore
+BNA US Nashville
+BNE AU Brisbane
+BOD FR Bordeaux
+BOG CO Bogotá
+BOM IN Mumbai
+BOS US Boston
+BRU BE Brussels
+BSB BR Brasilia
+BSR IQ Basra
+BTS SK Bratislava
+BUD HU Budapest
+BWN BN Bandar Seri Begawan
+CAI EG Cairo
+CAN CN Guangzhou
+CAW BR Campos dos Goytacazes
+CBR AU Canberra
+CCU IN Kolkata
+CDG FR Paris
+CEB PH Cebu
+CFC BR Cacador
+CGB BR Cuiaba
+CGD CN Changde
+CGK ID Jakarta
+CGO CN Zhengzhou
+CGP BD Chittagong
+CGY PH Cagayan de Oro
+CHC NZ Christchurch
+CJB IN Coimbatore
+CKG CN Chongqing
+CLE US Cleveland
+CLO CO Cali
+CLT US Charlotte
+CMB LK Colombo
+CMH US Columbus
+CNF BR Belo Horizonte
+CNN IN Kannur
+CNX TH Chiang Mai
+COK IN Kochi
+COR AR Córdoba
+CPH DK Copenhagen
+CPT ZA Cape Town
+CRK PH Tarlac City
+CSX CN Changsha
+CTU CN Chengdu
+CVG US Cincinnati
+CWB BR Curitiba
+CZL DZ Constantine
+CZX CN Changzhou
+DAC BD Dhaka
+DAD VN Da Nang
+DAR TZ Dar es Salaam
+DEL IN New Delhi
+DEN US Denver
+DFW US Dallas
+DKR SN Dakar
+DLA CM Douala
+DLC CN Dalian
+DME RU Moscow
+DMM SA Dammam
+DOH QA Doha
+DPS ID Denpasar
+DTW US Detroit
+DUB IE Dublin
+DUR ZA Durban
+DUS DE Düsseldorf
+DXB AE Dubai
+DYU TJ Dushanbe
+EBB UG Kampala
+EBL IQ Erbil
+EVN AM Yerevan
+EWR US Newark
+EZE AR Buenos Aires
+FCO IT Rome
+FIH CD Kinshasa
+FLN BR Florianopolis
+FOC CN Fuzhou
+FOR BR Fortaleza
+FRA DE Frankfurt
+FRU KG Bishkek
+FSD US Sioux Falls
+FUK JP Fukuoka
+FUO CN Foshan
+GBE BW Gaborone
+GDL MX Guadalajara
+GEO GY Georgetown
+GIG BR Rio de Janeiro
+GND GD St. George's
+GOT SE Gothenburg
+GRU BR São Paulo
+GUA GT Guatemala City
+GUM GU Hagatna
+GVA CH Geneva
+GYD AZ Baku
+GYE EC Guayaquil
+GYN BR Goiania
+HAK CN Chengmai
+HAM DE Hamburg
+HAN VN Hanoi
+HBA AU Hobart
+HEL FI Helsinki
+HFA IL Haifa
+HGH CN Shaoxing
+HKG HK Hong Kong
+HNL US Honolulu
+HRE ZW Harare
+HYD IN Hyderabad
+HYN CN Taizhou
+IAD US Ashburn
+IAH US Houston
+ICN KR Seoul
+IND US Indianapolis
+ISB PK Islamabad
+IST TR Istanbul
+ISU IQ Sulaymaniyah
+IXC IN Chandigarh
+JAI IN Jaipur
+JAX US Jacksonville
+JDO BR Juazeiro do Norte
+JED SA Jeddah
+JHB MY Johor Bahru
+JIB DJ Djibouti
+JNB ZA Johannesburg
+JOG ID Yogyakarta
+JOI BR Joinville
+JRG IN Sambalpur
+JXG CN Jiaxing
+KBP UA Kyiv
+KCH MY Kuching
+KEF IS Reykjavík
+KGL RW Kigali
+KHH TW Kaohsiung City
+KHI PK Karachi
+KHN CN Nanchang
+KIN JM Kingston
+KIV MD Chișinău
+KIX JP Osaka
+KMG CN Kunming
+KNU IN Kanpur
+KTM NP Kathmandu
+KUL MY Kuala Lumpur
+KWE CN Guiyang
+KWI KW Kuwait City
+LAD AO Luanda
+LAS US Las Vegas
+LAX US Los Angeles
+LCA CY Nicosia
+LED RU Saint Petersburg
+LHE PK Lahore
+LHR GB London
+LHW CN Lanzhou
+LIM PE Lima
+LIS PT Lisbon
+LJU SI Ljubljana
+LLK AZ Astara
+LLW MW Lilongwe
+LOS NG Lagos
+LPB BO La Paz
+LUH IN Ludhiana
+LUN ZM Lusaka
+LUX LU Luxembourg City
+LYA CN Luoyang
+LYS FR Lyon
+MAA IN Chennai
+MAD ES Madrid
+MAN GB Manchester
+MAO BR Manaus
+MBA KE Mombasa
+MCI US Kansas City
+MCT OM Muscat
+MDE CO Medellín
+MEL AU Melbourne
+MEM US Memphis
+MEX MX Mexico City
+MFM MO Macau
+MIA US Miami
+MLA MT Valletta
+MLE MV Male
+MLG ID Malang
+MNL PH Manila
+MPM MZ Maputo
+MRS FR Marseille
+MRU MU Port Louis
+MSP US Minneapolis
+MSQ BY Minsk
+MUC DE Munich
+MXP IT Milan
+NAG IN Nagpur
+NBO KE Nairobi
+NJF IQ Najaf
+NOU NC Noumea
+NQN AR Neuquen
+NQZ KZ Astana
+NRT JP Tokyo
+NVT BR Timbo
+OKA JP Naha
+OKC US Oklahoma City
+OMA US Omaha
+ORD US Chicago
+ORF US Norfolk
+ORN DZ Oran
+OSL NO Oslo
+OTP RO Bucharest
+OUA BF Ouagadougou
+PAT IN Patna
+PBH BT Thimphu
+PBM SR Paramaribo
+PDX US Portland
+PER AU Perth
+PHL US Philadelphia
+PHX US Phoenix
+PIT US Pittsburgh
+PKX CN Beijing
+PMO IT Palermo
+PMW BR Palmas
+PNH KH Phnom Penh
+PNQ IN Pune
+POA BR Porto Alegre
+POS TT Port of Spain
+PPT PF Tahiti
+PRG CZ Prague
+PRN XK Prishtine
+PTY PA Panama City
+QRO MX Queretaro
+QWJ BR Americana
+RAO BR Ribeirao Preto
+RDU US Durham
+REC BR Recife
+RIC US Richmond
+RIX LV Riga
+RUH SA Riyadh
+RUN RE Saint-Denis
+SAN US San Diego
+SAP HN San Pedro Sula
+SAT US San Antonio
+SCL CL Santiago
+SDQ DO Santo Domingo
+SEA US Seattle
+SFO US San Francisco
+SGN VN Ho Chi Minh City
+SHA CN Shanghai
+SIN SG Singapore
+SJC US San Jose
+SJK BR São José dos Campos
+SJO CR San José
+SJP BR São José do Rio Preto
+SJU PR San Juan
+SJW CN Hengshui
+SKG GR Thessaloniki
+SKP MK Skopje
+SLC US Salt Lake City
+SMF US Sacramento
+SOD BR Sorocaba
+SOF BG Sofia
+SSA BR Salvador
+STI DO Santiago de los Caballeros
+STL US St. Louis
+STR DE Stuttgart
+SUV FJ Suva
+SYD AU Sydney
+SZX CN Shenzhen
+TAO CN Qingdao
+TBS GE Tbilisi
+TEN CN Tongren
+TEZ IN Nagaon
+TGU HN Tegucigalpa
+TIA AL Tirana
+TLH US Tallahassee
+TLL EE Tallinn
+TLV IL Tel Aviv
+TNA CN Jinan
+TNR MG Antananarivo
+TPA US Tampa
+TPE TW Taipei
+TUN TN Tunis
+TXL DE Berlin
+TYN CN Yangquan
+UDI BR Uberlandia
+UDR IN Udaipur
+UIO EC Quito
+ULN MN Ulaanbaatar
+URT TH Surat Thani
+VCP BR Campinas
+VIE AT Vienna
+VIX BR Vitoria
+VNO LT Vilnius
+VTE LA Vientiane
+WAW PL Warsaw
+WDH NA Windhoek
+WLG NZ Wellington
+WRO PL Wroclaw
+WUH CN Wuhan
+XAP BR Chapeco
+XFN CN Xiangyang
+XIY CN Baoji
+XNH IQ Nasiriyah
+YHZ CA Halifax
+YUL CA Montréal
+YVR CA Vancouver
+YWG CA Winnipeg
+YXE CA Saskatoon
+YYC CA Calgary
+YYZ CA Toronto
+ZAG HR Zagreb
+ZDM PS Ramallah
+ZRH CH Zurich
+"""
+CC_RU = """
+AE ОАЭ
+AL Албания
+AM Армения
+AO Ангола
+AR Аргентина
+AT Австрия
+AU Австралия
+AZ Азербайджан
+BB Барбадос
+BD Бангладеш
+BE Бельгия
+BF Буркина-Фасо
+BG Болгария
+BH Бахрейн
+BN Бруней
+BO Боливия
+BR Бразилия
+BT Бутан
+BW Ботсвана
+BY Беларусь
+CA Канада
+CD ДР Конго
+CH Швейцария
+CI Кот-д’Ивуар
+CL Чили
+CM Камерун
+CN Китай
+CO Колумбия
+CR Коста-Рика
+CY Кипр
+CZ Чехия
+DE Германия
+DJ Джибути
+DK Дания
+DO Доминиканская Республика
+DZ Алжир
+EC Эквадор
+EE Эстония
+EG Египет
+ES Испания
+ET Эфиопия
+FI Финляндия
+FJ Фиджи
+FR Франция
+GB Великобритания
+GD Гренада
+GE Грузия
+GH Гана
+GR Греция
+GT Гватемала
+GU Гуам
+GY Гайана
+HK Гонконг
+HN Гондурас
+HR Хорватия
+HU Венгрия
+ID Индонезия
+IE Ирландия
+IL Израиль
+IN Индия
+IQ Ирак
+IS Исландия
+IT Италия
+JM Ямайка
+JO Иордания
+JP Япония
+KE Кения
+KG Киргизия
+KH Камбоджа
+KR Южная Корея
+KW Кувейт
+KZ Казахстан
+LA Лаос
+LB Ливан
+LK Шри-Ланка
+LT Литва
+LU Люксембург
+LV Латвия
+MD Молдова
+MG Мадагаскар
+MK Северная Македония
+MN Монголия
+MO Макао
+MT Мальта
+MU Маврикий
+MV Мальдивы
+MW Малави
+MX Мексика
+MY Малайзия
+MZ Мозамбик
+NA Намибия
+NC Новая Каледония
+NG Нигерия
+NL Нидерланды
+NO Норвегия
+NP Непал
+NZ Новая Зеландия
+OM Оман
+PA Панама
+PE Перу
+PF Французская Полинезия
+PH Филиппины
+PK Пакистан
+PL Польша
+PR Пуэрто-Рико
+PS Палестинские территории
+PT Португалия
+PY Парагвай
+QA Катар
+RE Реюньон
+RO Румыния
+RS Сербия
+RU Россия
+RW Руанда
+SA Саудовская Аравия
+SE Швеция
+SG Сингапур
+SI Словения
+SK Словакия
+SN Сенегал
+SR Суринам
+TH Таиланд
+TJ Таджикистан
+TN Тунис
+TR Турция
+TT Тринидад и Тобаго
+TW Тайвань
+TZ Танзания
+UA Украина
+UG Уганда
+US США
+VN Вьетнам
+XK Косово
+ZA ЮАР
+ZM Замбия
+ZW Зимбабве
+"""
+
+
+def _colos():
+    return [ln.split(" ", 2) for ln in CF_COLOS.strip().splitlines()]
+
+
+def _cc_ru():
+    return dict(ln.split(" ", 1) for ln in CC_RU.strip().splitlines())
+
+
+def _fold(s):
+    """Для поиска: регистр, ё/е и диакритика не важны (Düsseldorf = dusseldorf)."""
+    s = unicodedata.normalize("NFKD", str(s).lower().replace("ё", "е"))
+    return "".join(ch for ch in s if not unicodedata.combining(ch))
+
+
+def colo_countries():
+    """Страны с дата-центрами: [{cc, name, cities}] по алфавиту русских названий."""
+    ru, by = _cc_ru(), {}
+    for _, cc, city in _colos():
+        cities = by.setdefault(cc, [])
+        if city not in cities:
+            cities.append(city)
+    return sorted(({"cc": cc, "name": ru.get(cc, cc), "cities": sorted(v)} for cc, v in by.items()),
+                  key=lambda r: _fold(r["name"]))
+
+
+def cmd_colo(code):
+    """FRA → «Frankfurt<TAB>DE<TAB>Германия»; неизвестный код — пусто, код 1."""
+    code = code.strip().upper()
+    for c, cc, city in _colos():
+        if c == code:
+            print("%s\t%s\t%s" % (city, cc, _cc_ru().get(cc, cc)))
+            return
+    sys.exit(1)
+
+
+_TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                     ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
+                      "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+
+
+def colo_search(query, rows=None):
+    """Страны по запросу. Две буквы, совпавшие с кодом, — только эта страна;
+    иначе начало слова в названии или городе: «герм», «франкф» (кириллица
+    транслитом — города латиницей), «dussel». Пусто — все."""
+    rows = colo_countries() if rows is None else rows
+    q = _fold(query).strip()
+    if not q:
+        return rows
+    exact = [r for r in rows if r["cc"].lower() == q]
+    if exact:
+        return exact
+    qs = {q, "".join(_TRANSLIT.get(ch, ch) for ch in q)}
+    words = lambda t: re.split(r"[\s\-'.]+", _fold(t))
+    return [r for r in rows if any(w.startswith(x) for x in qs for t in [r["name"], *r["cities"]] for w in words(t))]
+
+
+def cmd_colo_find(*words):
+    """Страны по запросу — «DE<TAB>Германия» построчно (меню awg2)."""
+    if not " ".join(words).strip():
+        return
+    for r in colo_search(" ".join(words)):
+        print("%s\t%s" % (r["cc"], r["name"]))
+
+
+def cmd_colo_countries(*words):
+    """Страны с дата-центрами (по запросу — найденные) в JSON: бот и панель."""
+    print(json.dumps(colo_search(" ".join(words)), ensure_ascii=False))
+
+
 def cmd_tg_targets(conf, admins_json):
     """Кому слать уведомления от таймеров: токен, прокси бота и ID
     владельцев (ADMIN_ID, у старых ботов ADMIN_CHAT_ID) и приглашённых
@@ -3665,6 +4227,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
+    "colo": cmd_colo, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():
