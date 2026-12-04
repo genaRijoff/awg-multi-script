@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.78"
+VERSION="v1.2.79"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -13080,6 +13080,17 @@ helpers_refresh() {
   local mark="$STATE_DIR/version" stamp="$VERSION_SHOW ${_BUILD_SUM:-}"
   [[ "$(cat "$mark" 2>/dev/null)" == "$stamp" ]] && return 0
   mkdir -p "$STATE_DIR"
+  # Один за раз: после обновления параллельные вызовы API перегенерировали бы
+  # скрипты и правила (DNS, каскады) одновременно. Занято — это уже делает
+  # другой вызов, этот идёт дальше
+  exec 7>>"$STATE_DIR/helpers.lock" || return 0
+  flock -n 7 || { exec 7>&-; return 0; }
+  _helpers_refresh_run "$mark" "$stamp"
+  exec 7>&-
+}
+
+_helpers_refresh_run() {  # отметка штамп
+  local mark="$1" stamp="$2"
   server_exists && expire_install &>/dev/null
   # Исходник модуля в DKMS поставила прежняя версия: без правки автосборка
   # DKMS при обновлении ядра (Ubuntu 7.0.0-38) упала бы
@@ -18659,7 +18670,12 @@ api_main() {
   # 3 — настоящий stdout для ответа, 4 — настоящий stdin для _api_stdin
   exec 3>&1 4<&0 >>"$API_LOG" 2>&1 </dev/null
   update_channel_init
-  if ! need_cmds curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null; then
+  if [[ "${API_ARGS[0]:-} ${API_ARGS[1]:-}" =~ ^job\ (status|list|stop)$ ]]; then
+    # Опрос задачи — раз в полторы секунды, пока она идёт: без обслуживания
+    # (служебные скрипты, сторожа). Иначе сразу после обновления awg2 каждый
+    # опрос перегенерировал бы скрипты, и шкала стояла бы до самого конца
+    api_dispatch "${API_ARGS[@]}" || rc=$?
+  elif ! need_cmds curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null; then
     err "Не удалось поставить базовые пакеты (curl, iptables, iproute2)"; rc=1
   else
     helpers_refresh || true
@@ -24929,5 +24945,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=b257fe5616cce579
+_BUILD_SUM=2a86c6ca3512aee5
 main "$@"
