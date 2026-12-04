@@ -1460,6 +1460,12 @@ _api_lock() {
   local wait="${API_LOCK_WAIT:-20}" holder
   mkdir -p "$STATE_DIR" || { err "Не удалось создать каталог блокировки API"; return 73; }
   exec 8>>"$API_LOCK" || { err "Не удалось открыть файл блокировки API"; return 73; }
+  # Занято — сказать, чего ждём: задача иначе молча стоит на «запускаю…»,
+  # пока не закончится прошлая (поиск WARP идёт минуты)
+  if ! flock -n 8; then
+    holder=$(cat "$API_LOCK.info" 2>/dev/null)
+    (( wait > 5 )) && info "Жду, пока закончится другая операция${holder:+: $holder}..."
+  fi
   if ! flock -w "$wait" 8; then
     exec 8>&-
     holder=$(cat "$API_LOCK.info" 2>/dev/null)

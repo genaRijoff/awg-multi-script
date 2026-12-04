@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.76"
+VERSION="v1.2.77"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -474,6 +474,8 @@ WARP_SCOUT_COUNTRY="$WARP_DIR/scout-country"     # страна последне
 WARP_AUTOPILOT="$WARP_DIR/autopilot"             # есть файл — автопилот: WARP молчит — сначала другой узел
 WARP_AUTOPILOT_LAST="/tmp/awg-warp-autopilot"    # время последней попытки автопилота (не чаще раза в 30 минут)
 WARP_AUTOPILOT_GAP=1800
+WARP_WIDE_SAMPLE=40                              # широкий поиск в стране: адресов из каждой подсети (обычно 5)
+WARP_WIDE_TIME=900                               # и не дольше, секунд
 WARP_JUNK_TIME=600                               # перебор параметров find-junk — не дольше, секунд
 USQUE_DIR="/etc/usque"
 USQUE_CONF="$USQUE_DIR/config.json"
@@ -6736,15 +6738,25 @@ _warp_reach_line() {
   local IFS=,; printf '%s' "${out[*]}" | sed 's/,/, /g'
 }
 
-# Узлы есть, но не в стране WS_CC — сказать об этом и не перебирать
-# обфускацию впустую: дело не в ней. 0 — так и есть (сказано).
-_warp_cc_unreachable() {
+# Узлы есть, но не в стране WS_CC (по обычной выборке) — 0
+_warp_cc_missing() {
   [[ -n "$WS_CC" ]] && (( ${#WS_REACH[@]} )) || return 1
-  [[ " ${WS_REACH[*]} " == *" $WS_CC "* ]] && return 1
-  err "В стране $(cc_label "$WS_CC") узлов WARP с этого сервера нет — дело не в обфускации"
-  info "Отсюда WARP доходит до: $(_warp_reach_line)"
-  info "Дата-центр выбирает сеть Cloudflare по пути от сервера — выбери одну из этих стран или «любая»"
-  return 0
+  [[ " ${WS_REACH[*]} " != *" $WS_CC "* ]]
+}
+
+# Широкий поиск в стране WS_CC: из каждой подсети не 5 адресов, а
+# WARP_WIDE_SAMPLE — один /24 раздаёт разные дата-центры, и в большой выборке
+# находятся те, которых нет в обычной. Код — как у _warp_scan_apply.
+_warp_wide_country() {
+  info "В обычной выборке узлов в стране $(cc_label "$WS_CC") нет — широкий поиск: по $WARP_WIDE_SAMPLE адресов из каждой подсети вместо 5, до $(( WARP_WIDE_TIME / 60 )) минут (можно отменить)..."
+  WS_TIMEOUT="$WARP_WIDE_TIME" _warp_scan_apply "$@" -n "$WARP_WIDE_SAMPLE" -jt 20 -country "$WS_CC"
+}
+
+# Ни обычный, ни широкий поиск в стране ничего не дали: дело не в обфускации
+_warp_cc_fail() {
+  err "В стране $(cc_label "$WS_CC") узлов WARP с этого сервера не нашлось — дело не в обфускации"
+  (( ${#WS_REACH[@]} )) && info "Отсюда WARP доходит до: $(_warp_reach_line)"
+  info "Дата-центр выбирает сеть Cloudflare по пути от сервера — выбери «Любая страна» или страну из списка"
 }
 
 # Лучший узел по замерам warpscout → в профиль, вместе с обфускацией AmneziaWG, с
@@ -6763,8 +6775,19 @@ warp_endpoint_best() {
     (( rc == 1 )) || return "$(( rc ? 1 : 0 ))"
     # Страна задана и пусто — вдруг её отсюда просто не достать: повтор не поможет
     if (( try == 1 )) && [[ -n "$WS_CC" ]]; then
+      local landed=0
+      grep -qiE 'no endpoint landed on country' <<< "$WS_OUT" && landed=1
       info "Проверяю, до каких стран отсюда доходит WARP..."
-      _warp_reach "${WS_ARGS[@]}" && _warp_cc_unreachable && return 1
+      _warp_reach "${WS_ARGS[@]}"
+      # Узлы есть, но не в этой стране (или сканер сам так сказал) — повтор той
+      # же выборки не поможет, поможет только большая
+      if _warp_cc_missing || (( landed )); then
+        _warp_wide_country "${WS_ARGS[@]}"
+        rc=$?
+        (( rc == 0 )) && return 0
+        (( rc == 1 )) && _warp_cc_fail
+        return 1
+      fi
     fi
   done
   err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $(cc_label "$WS_CC")} — его вывод:"
@@ -6785,10 +6808,17 @@ warp_obfs_find() {  # [страна|auto]
   for g in "${WARP_I1_KINDS[@]}"; do
     info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $(cc_label "$WS_CC")} (минута-две)..."
     # Со страной — сперва скан без неё: узлы с этим пакетом есть, но не в той
-    # стране — дальше перебирать незачем; узлов нет вовсе — следующий пакет.
+    # стране — широкий поиск в ней, другие пакеты тут не помогут; узлов нет
+    # вовсе — следующий пакет.
     # Вывод не разобран (старая сборка) — сразу скан со страной, как раньше
     if [[ -n "$WS_CC" ]] && _warp_reach -gen-i1 "$g"; then
-      _warp_cc_unreachable && return 1
+      if _warp_cc_missing; then
+        _warp_wide_country -gen-i1 "$g"
+        rc=$?
+        (( rc == 0 )) && { ok "Подошёл первый пакет «$g»"; return 0; }
+        (( rc == 1 )) && _warp_cc_fail
+        return 1
+      fi
       (( ${#WS_REACH[@]} )) || { warn "«$g» — рабочих узлов нет"; continue; }
     fi
     _warp_scan_apply -gen-i1 "$g" ${WS_CC:+-country "$WS_CC"}
@@ -18534,6 +18564,12 @@ _api_lock() {
   local wait="${API_LOCK_WAIT:-20}" holder
   mkdir -p "$STATE_DIR" || { err "Не удалось создать каталог блокировки API"; return 73; }
   exec 8>>"$API_LOCK" || { err "Не удалось открыть файл блокировки API"; return 73; }
+  # Занято — сказать, чего ждём: задача иначе молча стоит на «запускаю…»,
+  # пока не закончится прошлая (поиск WARP идёт минуты)
+  if ! flock -n 8; then
+    holder=$(cat "$API_LOCK.info" 2>/dev/null)
+    (( wait > 5 )) && info "Жду, пока закончится другая операция${holder:+: $holder}..."
+  fi
   if ! flock -w "$wait" 8; then
     exec 8>&-
     holder=$(cat "$API_LOCK.info" 2>/dev/null)
@@ -20594,7 +20630,7 @@ if __name__ == "__main__":
 '
 # CPS_GENERATOR_END v2
 
-_PY_HELPER_SUM=34f870366c1c3c17
+_PY_HELPER_SUM=eb0d2753e92607ce
 IFS= read -r -d '' _PY_HELPER <<'__AWG2_PY_HELPER__' || true
 """Встроенный помощник awg2: разбор и атомарная правка конфигов, JSON Xray,
 расчёты подсетей, разбор pcap. Вызывается как `py <команда> [аргументы]`.
@@ -24148,17 +24184,21 @@ def cmd_ws_countries():
     рвёт посреди сессии (torn-down и т. п.), не в счёт. Вход не JSON (старая
     сборка без -json) — выход 3: тогда о стране ничего не известно."""
     text = sys.stdin.read()
-    docs = []
-    try:
-        docs.append(json.loads(text))
-    except ValueError:
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith(("{", "[")):
-                try:
-                    docs.append(json.loads(line))
-                except ValueError:
-                    pass
+    # JSON сканера — вперемешку со строками хода («28/70»), одной строкой или
+    # с переносами: берём каждый целый JSON-объект, где бы он ни начинался
+    docs, dec, i = [], json.JSONDecoder(), 0
+    while True:
+        m = re.compile(r"[{\[]").search(text, i)
+        if not m:
+            break
+        try:
+            obj, end = dec.raw_decode(text, m.start())
+        except ValueError:
+            i = m.start() + 1
+            continue
+        if isinstance(obj, (dict, list)):
+            docs.append(obj)
+        i = end
     if not docs:
         sys.exit(3)
     colo_cc = {c[0]: c[1] for c in _colos()}
@@ -24169,7 +24209,8 @@ def cmd_ws_countries():
             for y in x:
                 walk(y)
         elif isinstance(x, dict):
-            node, ncc = str(x.get("node") or "").upper(), str(x.get("node_country") or "").upper()
+            node = str(x.get("node") or x.get("colo") or "").upper()
+            ncc = str(x.get("node_country") or x.get("country") or "").upper()
             cc = colo_cc.get(node) or (ncc if re.fullmatch(r"[A-Z]{2}", ncc) else "")
             if cc:
                 count[cc] = count.get(cc, 0) + 1
@@ -24887,5 +24928,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=41b252217d9081c1
+_BUILD_SUM=2fd6d3280bafb138
 main "$@"

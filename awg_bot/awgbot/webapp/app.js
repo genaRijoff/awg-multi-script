@@ -562,13 +562,6 @@ function lookPanel() {
         h("div", {}, h("b", {}, "🎄 Новогоднее настроение"),
           h("span", {}, "гирлянда, снег на карточках, в новогоднюю ночь — снегопад; само — с 29 декабря по 8 января")),
         h("i", { class: "switch" + (nyOn() ? " on" : "") })),
-        h("div", {}, h("div", { class: "eyebrow" }, "анимация обновления"), h("div", { class: "even3", "data-name": "upd-anim-pick" },
-          UPD_ANIMS.map(([k, t]) => h("button", { class: "chip" + (LOOK.upd === k ? " on" : ""), "data-v": k,
-            onclick: () => { LOOK.upd = k; applyLook(true); draw(); } }, t))), updPreview(LOOK.upd)),
-        h("div", { class: "tg", role: "switch", "aria-checked": String(LOOK.confetti), "aria-label": "Конфетти в конце обновления",
-          "data-name": "upd-confetti", onclick: () => { LOOK.confetti = !LOOK.confetti; applyLook(true); draw(); } },
-        h("div", {}, h("b", {}, "🎉 Конфетти в конце"), h("span", {}, "обновление прошло — праздник на экране, у любого вида")),
-        h("i", { class: "switch" + (LOOK.confetti ? " on" : "") })),
         h("div", {}, h("div", { class: "eyebrow" }, "акцент · кнопки, меню, переключатели"), sw),
         slider("hue", "Оттенок акцента", 0, 360, LOOK.hue != null ? LOOK.hue : 156, "°", "hue"),
         slider("sat", "Насыщенность", 20, 100, LOOK.sat, "%"),
@@ -591,6 +584,15 @@ function lookPanel() {
           h("div", { class: "even2" }, h("button", { class: "btn-primary" }, icon("plus"), "Новый клиент"), h("button", {}, icon("download"), "Экспорт")),
           h("div", { class: "prow" }, h("span", { class: "chip on" }, "В сети ", h("span", { class: "n" }, "4")), pill("онлайн", "ok"),
             pill("92%", "warn"), h("i", { class: "switch on" }), ringSvg(64, 26, 4))),
+        // Анимация обновления — своим разделом в конце, под клеткой и предпросмотром цветов
+        h("div", { class: "eyebrow tsep" }, "анимация обновления"),
+        h("div", {}, h("div", { class: "even3", "data-name": "upd-anim-pick" },
+          UPD_ANIMS.map(([k, t]) => h("button", { class: "chip" + (LOOK.upd === k ? " on" : ""), "data-v": k,
+            onclick: () => { LOOK.upd = k; applyLook(true); draw(); } }, t))), updPreview(LOOK.upd)),
+        h("div", { class: "tg", role: "switch", "aria-checked": String(LOOK.confetti), "aria-label": "Конфетти в конце обновления",
+          "data-name": "upd-confetti", onclick: () => { LOOK.confetti = !LOOK.confetti; applyLook(true); draw(); } },
+        h("div", {}, h("b", {}, "🎉 Конфетти в конце"), h("span", {}, "обновление прошло — праздник на экране, у любого вида")),
+        h("i", { class: "switch" + (LOOK.confetti ? " on" : "") })),
         h("div", { class: "even2" },
           h("button", { onclick: () => { LOOK = Object.assign({}, LOOK_DEF, { mode: LOOK.mode, skin: LOOK.skin, rb: SKIN_RB[LOOK.skin] });
             applyLook(true); drawTop(); draw(); toast("Вид по умолчанию"); } },
@@ -704,9 +706,11 @@ function lockupEl(rail) {
 
 // ── Страна сервера: флаг в шапке ─────────────────────────
 // Свои маленькие SVG: Windows и Telegram Desktop не рисуют эмодзи-флаги (там
-// вместо флага две буквы). Страны, где чаще всего стоят VPS; у остальных —
-// код страны буквами. h — полосы сверху вниз, v — слева направо,
-// x — скандинавский крест (фон, крест, крест внутри)
+// вместо флага две буквы). Страны, где чаще всего стоят VPS, и все страны с
+// дата-центрами Cloudflare (выбор страны WARP); у остальных — код буквами.
+// Гербы и эмблемы — упрощённо: на 22 пикселях их всё равно не разглядеть.
+// h — полосы сверху вниз, v — слева направо, x — скандинавский крест (фон,
+// крест, крест внутри)
 const FLAGS = {
   NL: "h:#AE1C28,#fff,#21468B", DE: "h:#000,#DD0000,#FFCE00", RU: "h:#fff,#0039A6,#D52B1E", LV: "h:#9E3039,#9E3039,#fff,#9E3039,#9E3039",
   LT: "h:#FDB913,#006A44,#C1272D", EE: "h:#0072CE,#000,#fff", AT: "h:#C8102E,#fff,#C8102E", HU: "h:#CE2939,#fff,#477050",
@@ -801,6 +805,71 @@ const FLAGS = {
   TM: () => `<rect width="30" height="20" fill="#00843D"/><rect x="5" width="5" height="20" fill="#D22630"/><circle cx="17" cy="4" r="2" fill="#fff"/>
     <circle cx="17.8" cy="4" r="1.7" fill="#00843D"/>`,
   MN: () => `${flagBody("v:#C4272F,#015197,#C4272F")}<rect x="4" y="6" width="2" height="8" fill="#F9CF02"/>`,
+  // ── Остальные страны с дата-центрами Cloudflare ──
+  CI: "v:#F77F00,#fff,#009E60", MU: "h:#EB2336,#1A206D,#FFD500,#00A551", CR: "h:#002B7F,#fff,#CE1126,#CE1126,#fff,#002B7F",
+  RE: "v:#002395,#fff,#ED2939",
+  AO: () => `${flagBody("h:#CC092F,#000")}<path d="M17.6,7a4,4 0 1 1-5.4,5.6" stroke="#FFCB00" stroke-width="1.2" fill="none"/><polygon points="${starPts(14.4, 8.4, 1.3)}" fill="#FFCB00"/>`,
+  BB: () => `${flagBody("v:#00267F,#FFC726,#00267F")}<path d="M15,5v10M12,6.5q0,3.5 3,3.5q3,0 3-3.5" stroke="#000" stroke-width="1" fill="none"/>`,
+  BF: () => `${flagBody("h:#EF2B2D,#009E49")}<polygon points="${starPts(15, 10, 3)}" fill="#FCD116"/>`,
+  BH: () => `<rect width="30" height="20" fill="#CE1126"/><path d="M0,0H7.5L10.5,2 7.5,4 10.5,6 7.5,8 10.5,10 7.5,12 10.5,14 7.5,16 10.5,18 7.5,20H0Z" fill="#fff"/>`,
+  BN: () => `<rect width="30" height="20" fill="#F7E017"/><path d="M0,3.5 30,14" stroke="#fff" stroke-width="3.4"/><path d="M0,6.8 30,17.3" stroke="#000" stroke-width="3.4"/>
+    <circle cx="15" cy="10" r="2.8" fill="none" stroke="#CF1126" stroke-width="1.2"/>`,
+  BT: () => `<path d="M0,0H30L0,20Z" fill="#FFD520"/><path d="M30,0V20H0Z" fill="#FF4E12"/><path d="M8.5,13.5q3-6 6.5-3t6.5-3" stroke="#fff" stroke-width="1.6" fill="none"/>`,
+  BW: () => `<rect width="30" height="20" fill="#75AADB"/><rect y="7" width="30" height="6" fill="#fff"/><rect y="8.2" width="30" height="3.6" fill="#000"/>`,
+  CD: () => `<rect width="30" height="20" fill="#007FFF"/><path d="M0,20 30,0" stroke="#F7D618" stroke-width="7"/><path d="M0,20 30,0" stroke="#CE1021" stroke-width="4.6"/>
+    <polygon points="${starPts(6, 5, 3)}" fill="#F7D618"/>`,
+  CM: () => `${flagBody("v:#007A5E,#CE1126,#FCD116")}<polygon points="${starPts(15, 10, 2.6)}" fill="#FCD116"/>`,
+  DJ: () => `${flagBody("h:#6AB2E7,#12AD2B")}<path d="M0,0 13,10 0,20Z" fill="#fff"/><polygon points="${starPts(4.5, 10, 2)}" fill="#D7141A"/>`,
+  DO: () => `<rect width="30" height="20" fill="#fff"/><rect width="13" height="8" fill="#002D62"/><rect x="17" width="13" height="8" fill="#CE1126"/>
+    <rect y="12" width="13" height="8" fill="#CE1126"/><rect x="17" y="12" width="13" height="8" fill="#002D62"/>`,
+  ET: () => `${flagBody("h:#078930,#FCDD09,#DA121A")}<circle cx="15" cy="10" r="4" fill="#0F47AF"/><polygon points="${starPts(15, 10, 2.7)}" fill="none" stroke="#FCDD09" stroke-width=".6"/>`,
+  FJ: () => `<rect width="30" height="20" fill="#68BFE5"/><g transform="scale(.5)">${FLAGS.GB()}</g><rect x="19" y="6" width="6" height="8" rx="1.2" fill="#fff" stroke="#CE1126" stroke-width=".7"/>`,
+  GD: () => `<rect width="30" height="20" fill="#CE1126"/><rect x="2.5" y="2.5" width="25" height="15" fill="#007A5E"/><path d="M2.5,2.5H27.5L15,10ZM2.5,17.5H27.5L15,10Z" fill="#FCD116"/>
+    <circle cx="15" cy="10" r="2.6" fill="#CE1126"/><polygon points="${starPts(15, 10, 1.8)}" fill="#FCD116"/>`,
+  GH: () => `${flagBody("h:#CE1126,#FCD116,#006B3F")}<polygon points="${starPts(15, 10, 2.8)}" fill="#000"/>`,
+  GT: () => `${flagBody("v:#4997D0,#fff,#4997D0")}<circle cx="15" cy="10" r="2.6" fill="none" stroke="#6C9F3F" stroke-width="1"/>`,
+  GU: () => `<rect width="30" height="20" fill="#C62139"/><rect x="1.2" y="1.2" width="27.6" height="17.6" fill="#00297B"/><ellipse cx="15" cy="10" rx="3.2" ry="5" fill="#6BA4D9" stroke="#C62139" stroke-width=".6"/>`,
+  GY: () => `<rect width="30" height="20" fill="#009E49"/><path d="M0,0 30,10 0,20Z" fill="#fff"/><path d="M0,1.2 27.5,10 0,18.8Z" fill="#FCD116"/>
+    <path d="M0,0 15,10 0,20Z" fill="#000"/><path d="M0,1.6 13,10 0,18.4Z" fill="#CE1126"/>`,
+  HN: () => `${flagBody("h:#0073CF,#fff,#0073CF")}${[[15, 10], [11, 8.4], [11, 11.6], [19, 8.4], [19, 11.6]].map(([x, y]) =>
+    `<polygon points="${starPts(x, y, 0.95)}" fill="#0073CF"/>`).join("")}`,
+  IQ: () => `${flagBody("h:#CE1126,#fff,#000")}<path d="M10,10h10" stroke="#007A3D" stroke-width="1.4" stroke-dasharray="2 .8"/>`,
+  JM: () => `<rect width="30" height="20" fill="#009B3A"/><path d="M0,0 15,10 0,20ZM30,0 15,10 30,20Z" fill="#000"/><path d="M0,0 30,20M30,0 0,20" stroke="#FED100" stroke-width="2.6"/>`,
+  JO: () => `${flagBody("h:#000,#fff,#007A3D")}<path d="M0,0 15,10 0,20Z" fill="#CE1126"/><polygon points="${starPts(5, 10, 1.6)}" fill="#fff"/>`,
+  KH: () => `${flagBody("h:#032EA1,#E00025,#E00025,#032EA1")}<path d="M10,13.4h10v-1.4h-1.2v-2h-1.4v-1.8h-1.2v-1.8h-1.2v1.8h-1.2v1.8h-1.4v2H10Z" fill="#fff"/>`,
+  LA: () => `${flagBody("h:#CE1126,#002868,#002868,#CE1126")}<circle cx="15" cy="10" r="3.2" fill="#fff"/>`,
+  LB: () => `${flagBody("h:#ED1C24,#fff,#fff,#ED1C24")}<path d="M15,5.6 19.5,13.4H10.5Z" fill="#00A651"/><rect x="14.4" y="13.4" width="1.2" height="1.2" fill="#00A651"/>`,
+  LK: () => `<rect width="30" height="20" fill="#FFBE29"/><rect x="1" y="1" width="3.2" height="18" fill="#00534E"/><rect x="4.2" y="1" width="3.2" height="18" fill="#EB7400"/>
+    <rect x="8.4" y="1" width="20.6" height="18" fill="#8D153A"/><path d="M14,14.5q1-6 5-6q3,0 4,3h-2v3Z" fill="#FFBE29"/>`,
+  MG: () => `<rect width="30" height="20" fill="#fff"/><rect x="10" width="20" height="10" fill="#FC3D32"/><rect x="10" y="10" width="20" height="10" fill="#007E3A"/>`,
+  MO: () => `<rect width="30" height="20" fill="#00785E"/><path d="M11,12.6q4,2.6 8,0q-1-3-4-4.2q-3,1.2-4,4.2Z" fill="#fff"/><polygon points="${starPts(15, 4.4, 1.3)}" fill="#FBD116"/>
+    ${[[11.6, 5.6], [18.4, 5.6], [10.2, 7.6], [19.8, 7.6]].map(([x, y]) => `<polygon points="${starPts(x, y, 0.7)}" fill="#FBD116"/>`).join("")}`,
+  MV: () => `<rect width="30" height="20" fill="#D21034"/><rect x="7.5" y="5" width="15" height="10" fill="#007E3A"/><circle cx="15.5" cy="10" r="3.2" fill="#fff"/><circle cx="16.7" cy="10" r="2.7" fill="#007E3A"/>`,
+  MW: () => `${flagBody("h:#000,#CE1126,#339E35")}<path d="M10.5,6.6a4.5,4.5 0 0 1 9,0Z" fill="#CE1126"/>`,
+  MZ: () => `${flagBody("h:#007168,#000,#FCE100")}<rect y="6.2" width="30" height=".9" fill="#fff"/><rect y="12.9" width="30" height=".9" fill="#fff"/>
+    <path d="M0,0 12,10 0,20Z" fill="#D21034"/><polygon points="${starPts(4.5, 10, 2)}" fill="#FCE100"/>`,
+  NA: () => `<rect width="30" height="20" fill="#009543"/><path d="M0,0H30L0,20Z" fill="#003580"/><path d="M0,20 30,0" stroke="#fff" stroke-width="6"/>
+    <path d="M0,20 30,0" stroke="#D21034" stroke-width="4.2"/><circle cx="6" cy="5" r="2.2" fill="#FFCE00"/>`,
+  NC: () => `${flagBody("h:#0035AD,#ED4135,#009543")}<circle cx="10" cy="10" r="4.5" fill="#FAE600" stroke="#000" stroke-width=".5"/><rect x="9.4" y="6.6" width="1.2" height="6.8" fill="#000"/>`,
+  NP: () => `<path d="M9,1 21,9.5H13.5L21,19H9Z" fill="#DC143C" stroke="#003893" stroke-width="1"/><circle cx="12.3" cy="7" r="1.2" fill="#fff"/><circle cx="12.3" cy="14.6" r="1.4" fill="#fff"/>`,
+  OM: () => `${flagBody("h:#fff,#DB161B,#008000")}<rect width="8" height="20" fill="#DB161B"/><path d="M2.5,2.5l3,3M5.5,2.5l-3,3" stroke="#fff" stroke-width=".7"/>`,
+  PA: () => `<rect width="30" height="20" fill="#fff"/><rect x="15" width="15" height="10" fill="#DA121A"/><rect y="10" width="15" height="10" fill="#072357"/>
+    <polygon points="${starPts(7.5, 5, 2.4)}" fill="#072357"/><polygon points="${starPts(22.5, 15, 2.4)}" fill="#DA121A"/>`,
+  PF: () => `${flagBody("h:#CE1126,#fff,#fff,#CE1126")}<circle cx="15" cy="10" r="2.8" fill="#FFCE00"/><rect x="12.2" y="10.6" width="5.6" height="1.6" fill="#0052A5"/>`,
+  PR: () => `${flagBody("h:#ED0000,#fff,#ED0000,#fff,#ED0000")}<path d="M0,0 13,10 0,20Z" fill="#0050F0"/><polygon points="${starPts(4.6, 10, 2.2)}" fill="#fff"/>`,
+  PS: () => `${flagBody("h:#000,#fff,#007A3D")}<path d="M0,0 13,10 0,20Z" fill="#CE1126"/>`,
+  PY: () => `${flagBody("h:#D52B1E,#fff,#0038A8")}<circle cx="15" cy="10" r="2" fill="none" stroke="#0038A8" stroke-width=".6"/>`,
+  RW: () => `${flagBody("h:#00A1DE,#00A1DE,#FAD201,#20603D")}<circle cx="24" cy="5" r="2.4" fill="#E5BE01"/>`,
+  SN: () => `${flagBody("v:#00853F,#FDEF42,#E31B23")}<polygon points="${starPts(15, 10, 2.6)}" fill="#00853F"/>`,
+  SR: () => `<rect width="30" height="20" fill="#B40A2D"/><rect width="30" height="4" fill="#377E3F"/><rect y="16" width="30" height="4" fill="#377E3F"/>
+    <rect y="4" width="30" height="2" fill="#fff"/><rect y="14" width="30" height="2" fill="#fff"/><polygon points="${starPts(15, 10, 3)}" fill="#ECC81D"/>`,
+  TT: () => `<rect width="30" height="20" fill="#CE1126"/><path d="M0,0 30,20" stroke="#fff" stroke-width="7"/><path d="M0,0 30,20" stroke="#000" stroke-width="5"/>`,
+  TZ: () => `<rect width="30" height="20" fill="#00A3DD"/><path d="M0,0H30L0,20Z" fill="#1EB53A"/><path d="M0,20 30,0" stroke="#FCD116" stroke-width="7"/><path d="M0,20 30,0" stroke="#000" stroke-width="5"/>`,
+  UG: () => `${flagBody("h:#000,#FCDC04,#D90000,#000,#FCDC04,#D90000")}<circle cx="15" cy="10" r="3" fill="#fff"/>`,
+  ZM: () => `<rect width="30" height="20" fill="#198A00"/><rect x="20" y="8" width="3.3" height="12" fill="#DE2010"/><rect x="23.3" y="8" width="3.3" height="12" fill="#000"/>
+    <rect x="26.6" y="8" width="3.4" height="12" fill="#EF7D00"/><path d="M21,5q2.3-2 4.5,0q2.3-2 4.5,0" stroke="#EF7D00" stroke-width=".9" fill="none"/>`,
+  ZW: () => `${flagBody("h:#006400,#FFD200,#D40000,#000,#D40000,#FFD200,#006400")}<path d="M0,0 12,10 0,20Z" fill="#fff" stroke="#000" stroke-width=".5"/>
+    <polygon points="${starPts(4.5, 10, 2)}" fill="#D40000"/>`,
 };
 const COUNTRY = { NL: "Нидерланды", DE: "Германия", RU: "Россия", LV: "Латвия", LT: "Литва", EE: "Эстония", AT: "Австрия", HU: "Венгрия",
   BG: "Болгария", UA: "Украина", PL: "Польша", LU: "Люксембург", AM: "Армения", ES: "Испания", RS: "Сербия", AZ: "Азербайджан",
@@ -813,7 +882,14 @@ const COUNTRY = { NL: "Нидерланды", DE: "Германия", RU: "Ро�
   XK: "Косово", CN: "Китай", HK: "Гонконг", TW: "Тайвань", KR: "Южная Корея", VN: "Вьетнам", MY: "Малайзия", PH: "Филиппины",
   AU: "Австралия", NZ: "Новая Зеландия", BR: "Бразилия", MX: "Мексика", AR: "Аргентина", CL: "Чили", ZA: "ЮАР", EG: "Египет",
   SA: "Саудовская Аравия", QA: "Катар", KW: "Кувейт", IR: "Иран", PK: "Пакистан", BD: "Бангладеш", MA: "Марокко", TN: "Тунис",
-  DZ: "Алжир", UZ: "Узбекистан", KG: "Киргизия", TM: "Туркменистан", MN: "Монголия" };
+  DZ: "Алжир", UZ: "Узбекистан", KG: "Киргизия", TM: "Туркменистан", MN: "Монголия",
+  AO: "Ангола", BB: "Барбадос", BF: "Буркина-Фасо", BH: "Бахрейн", BN: "Бруней", BT: "Бутан", BW: "Ботсвана", CD: "ДР Конго",
+  CI: "Кот-д’Ивуар", CM: "Камерун", CR: "Коста-Рика", DJ: "Джибути", DO: "Доминиканская Республика", ET: "Эфиопия", FJ: "Фиджи",
+  GD: "Гренада", GH: "Гана", GT: "Гватемала", GU: "Гуам", GY: "Гайана", HN: "Гондурас", IQ: "Ирак", JM: "Ямайка", JO: "Иордания",
+  KH: "Камбоджа", LA: "Лаос", LB: "Ливан", LK: "Шри-Ланка", MG: "Мадагаскар", MO: "Макао", MU: "Маврикий", MV: "Мальдивы",
+  MW: "Малави", MZ: "Мозамбик", NA: "Намибия", NC: "Новая Каледония", NP: "Непал", OM: "Оман", PA: "Панама",
+  PF: "Французская Полинезия", PR: "Пуэрто-Рико", PS: "Палестина", PY: "Парагвай", RE: "Реюньон", RW: "Руанда", SN: "Сенегал",
+  SR: "Суринам", TT: "Тринидад и Тобаго", TZ: "Танзания", UG: "Уганда", ZM: "Замбия", ZW: "Зимбабве" };
 function countryName(cc) {
   if (COUNTRY[cc]) return COUNTRY[cc];
   try { if (window.Intl && Intl.DisplayNames) return new Intl.DisplayNames(["ru"], { type: "region" }).of(cc) || cc; } catch (_) { /* старый движок */ }

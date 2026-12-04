@@ -1883,6 +1883,10 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     if (off > 2) throw new Error("точка конвейера на 0% не на первом кружке: смещение " + off);
     await page.click(pick + " button[data-v=ring]");
     await page.waitForSelector(".drawer.on .ua-prev .ua--ring");
+    // Раздел анимации — ниже «Клетки на фоне»
+    const below = await page.evaluate(() => { const t = (s) => document.querySelector(".drawer.on " + s).getBoundingClientRect().top;
+      return t("[data-name=upd-anim-pick]") > t("[aria-label='Клетка на фоне']"); });
+    if (!below) throw new Error("выбор анимации обновления — выше «Клетки на фоне»");
     // Конфетти в конце — переключатель, по умолчанию включён, выбор запоминается
     const cf = ".drawer.on [data-name=upd-confetti]";
     await page.waitForSelector(cf + "[aria-checked=true]");

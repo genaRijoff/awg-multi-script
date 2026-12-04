@@ -1716,10 +1716,15 @@ open(ACTIVE, "w").close()
 
 # Очередь: пока занят замок, изменяющая команда отказывает, чтение — нет
 lock = os.path.join(ROOT, "var/lib/awg2/api.lock")
-holder = subprocess.Popen(["flock", lock, "sleep", "8"])
+holder = subprocess.Popen(["flock", lock, "sleep", "30"])
 time.sleep(0.5)
 r = api("client", "del", "t-001", env={"API_LOCK_WAIT": "1"})
 chk("занятая очередь — rc 75", r.get("ok") is False and r["rc"] == 75 and "другая операция" in r["error"], r)
+with open(lock + ".info", "w") as f:
+    f.write("warp endpoint CZ\n")
+r = api("client", "del", "t-001", env={"API_LOCK_WAIT": "6"})
+chk("ждёт очередь дольше пары секунд — в журнале, чего ждёт (задача не стоит молча на «запускаю…»)",
+    r.get("rc") == 75 and "Жду, пока закончится другая операция: warp endpoint CZ" in r.get("log", ""), r)
 r = api("clients", "list")
 chk("чтение мимо очереди", r.get("ok") is True, r)
 r = api("traffic", "now", env={"API_LOCK_WAIT": "1"})
@@ -4895,10 +4900,10 @@ esac
 echo "$PWD" > "$WS/cwd"; : > warpscout-report-1.txt
 printf '%s\n' "$*" >> "$WS/args"; printf '%q ' "$@" >> "$WS/argv"; echo >> "$WS/argv"
 n=$(( $(cat "$WS/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$WS/n"
-conf="" rep="" gen="" target="" cc="" jc=6 jmin=10 jmax=50 i1='<b 0xc2default>' prev="" json=0
+conf="" rep="" gen="" target="" cc="" sample="" jc=6 jmin=10 jmax=50 i1='<b 0xc2default>' prev="" json=0
 [[ " $* " == *" -json "* ]] && json=1
 for a in "$@"; do
-  case "$prev" in -conf) conf="$a" ;; -o) rep="$a" ;; -gen-i1) gen="$a" ;; -target) target="$a" ;; -country) cc="$a" ;;
+  case "$prev" in -conf) conf="$a" ;; -o) rep="$a" ;; -gen-i1) gen="$a" ;; -target) target="$a" ;; -country) cc="$a" ;; -n) sample="$a" ;;
     -jc) jc="$a" ;; -jmin) jmin="$a" ;; -jmax) jmax="$a" ;; -i1) i1="$a" ;; esac
   prev="$a"
 done
@@ -4928,9 +4933,19 @@ case "$WS_MODE" in
   colo|colonone)
     nodes='{"endpoints":[{"node":"AMS","node_country":"NL"},{"node":"FRA","node_country":"DE"}],"torn_down":[{"node":"TLL"}]}'
     [[ "$WS_MODE" == colonone && "$gen" != stun ]] && nodes='{"endpoints":[],"torn_down":[]}'
-    if (( json )); then echo "$nodes"; exit 0; fi
+    if (( json )); then printf '28/70\n35/70\n%s\nPhase 2: verifying tunnels (proto=awg): done\n' "$(sed 's/,/,\n  /g' <<< "$nodes")"; exit 0; fi
     [[ "$nodes" == *'"AMS"'* && ( -z "$cc" || "$cc" == NL || "$cc" == DE ) ]] && { found 188.114.96.30:2408; exit 0; }
     echo "error: no endpoints left after filters" >&2; exit 1 ;;
+  # Австрия — только в широкой выборке (-n): в обычной узлы лишь в NL и DE
+  colowide)
+    if (( json )); then printf '28/70\n{"endpoints":[{"node":"AMS"},{"node":"FRA"}]}\n'; exit 0; fi
+    [[ -z "$cc" || "$cc" == NL || ( "$cc" == AT && -n "$sample" ) ]] && { found 162.159.193.44:4500; exit 0; }
+    echo "no endpoint landed on country $cc"; exit 1 ;;
+  # Сборка, у которой -json не разобрать, но сама пишет, что в страну ни один узел не вышел
+  landed)
+    echo "28/70"; echo "Phase 2: verifying tunnels (proto=awg): done"
+    [[ -n "$cc" ]] && { echo "no endpoint landed on country $cc"; exit 1; }
+    exit 0 ;;
   list)
     [[ -n "$rep" ]] && printf 'ENDPOINT\n162.159.192.9:4500\n188.114.96.1:2408\n' > "$rep"
     [[ -n "$conf" && "$target" == 162.159.192.9 ]] && found 162.159.192.9:4500 ;;
@@ -5020,6 +5035,16 @@ codes = [ln[:3] for ln in colos]
 miss = sorted({ln[4:6] for ln in colos} - {ln[:2] for ln in ccru})
 chk("таблица дата-центров: формат строк, коды без повторов, у каждой страны — русское название",
     len(colos) > 300 and not bad and len(codes) == len(set(codes)) and not miss, [bad[:5], miss])
+# Флаги панели — свои SVG (эмодзи-флагов Windows и Telegram Desktop не рисуют): у каждой страны
+# выбора WARP — флаг и название, иначе в списке вместо флага глобус
+APPJS = open(os.path.join(HERE, "..", "awg_bot", "awgbot", "webapp", "app.js"), encoding="utf-8").read()
+fl = APPJS[APPJS.index("const FLAGS = {"):APPJS.index("const COUNTRY = {")]
+nm = APPJS[APPJS.index("const COUNTRY = {"):APPJS.index("function countryName")]
+cf_cc = sorted({ln[4:6] for ln in colos})
+no_flag = [c for c in cf_cc if not re.search(r"(?<![A-Za-z])" + c + r": ", fl)]
+no_name = [c for c in cf_cc if not re.search(r"(?<![A-Za-z])" + c + r": \"", nm)]
+chk("панель: у каждой страны с дата-центрами Cloudflare — свой флаг и русское название",
+    len(cf_cc) > 100 and not no_flag and not no_name, [no_flag, no_name])
 inst = ('curl() { local o; while (( $# )); do [[ "$1" == -o ]] && o="$2"; shift; done; '
         'printf \'#!/bin/sh\necho 0.20.0 > "$WS/ver"\n\' > "$o"; }; ')
 rc, out, err = ws("ancient", 'echo 0.13.2 > "$WS/ver"; ' + inst + "warp_endpoint_best")
@@ -5038,10 +5063,11 @@ chk("«Подобрать обфускацию»: quic и dns мимо, stun п�
 # сразу — где узлы есть (скан без страны, -json)
 rc, out, _ = ws("colo", "warp_obfs_find EE")
 scans = wsf("args").splitlines()
-chk("подбор обфускации в стране без узлов: один скан без страны, сразу отказ со списком стран, профиль прежний",
-    "rc=1" in out and "В стране Эстония (EE) узлов WARP с этого сервера нет" in out
+chk("подбор обфускации в стране без узлов: скан без страны, широкий поиск в ней, отказ со списком стран, профиль прежний",
+    "rc=1" in out and "В стране Эстония (EE) узлов WARP с этого сервера не нашлось" in out and "широкий поиск" in out
     and "доходит до: Нидерланды (NL), Германия (DE)" in out and "Эстония" not in out.split("доходит до:")[1].split("\n")[0]
-    and len(scans) == 1 and "-json" in scans[0] and "-country" not in scans[0] and "find-junk" not in wsf("args")
+    and len(scans) == 2 and "-json" in scans[0] and "-country" not in scans[0]
+    and "-n 40" in scans[1] and "-country EE" in scans[1] and "find-junk" not in wsf("args")
     and "Endpoint = 1.2.3.4:2408" in out.split("===")[-1], [out, scans])
 rc, out, _ = ws("colo", "warp_obfs_find nl")
 scans = wsf("args").splitlines()
@@ -5055,9 +5081,24 @@ chk("с quic и dns узлов нет нигде — без скана со ст
     and len(scans) == 4 and sum("-country" in s for s in scans) == 1, [out, scans])
 rc, out, _ = ws("colo", "warp_endpoint_best ee")
 scans = wsf("args").splitlines()
-chk("поиск узла в стране без узлов: после пустого скана — проверка стран и отказ, без второго скана",
-    "rc=1" in out and "узлов WARP с этого сервера нет" in out and "Германия (DE)" in out and len(scans) == 2
-    and "-json" in scans[1], [out, scans])
+chk("поиск узла в стране без узлов: пустой скан, проверка стран, широкий поиск, отказ — без повтора обычного скана",
+    "rc=1" in out and "узлов WARP с этого сервера не нашлось" in out and "Германия (DE)" in out and len(scans) == 3
+    and "-json" in scans[1] and "-n 40" in scans[2] and "-country EE" in scans[2], [out, scans])
+rc, out, _ = ws("colowide", "warp_endpoint_best AT")
+scans = wsf("args").splitlines()
+chk("страна только в широкой выборке (как поиск по странам в AWG Manager) — найдена и применена",
+    "rc=0" in out and "широкий поиск" in out and "Endpoint = 162.159.193.44:4500" in out.split("===")[-1]
+    and len(scans) == 3 and "-n 40 -jt 20 -country AT" in scans[2], [out, scans])
+rc, out, _ = ws("colowide", "warp_obfs_find AT")
+scans = wsf("args").splitlines()
+chk("подбор обфускации: страна только в широкой выборке — с тем же первым пакетом",
+    "rc=0" in out and "Подошёл первый пакет «quic»" in out and len(scans) == 2 and "-gen-i1 quic" in scans[1]
+    and "-n 40" in scans[1], [out, scans])
+rc, out, _ = ws("landed", "warp_endpoint_best AT")
+scans = wsf("args").splitlines()
+chk("сканер: «no endpoint landed on country AT» — широкий поиск, потом отказ про страну, без совета про обфускацию",
+    "rc=1" in out and "В стране Австрия (AT) узлов WARP с этого сервера не нашлось" in out and "Любая страна" in out
+    and "Подобрать обфускацию" not in out and len(scans) == 3 and "-n 40" in scans[2], [out, scans])
 rc, out, _ = ws("gen", "warp_obfs_find de")
 chk("сборка без -json (вывод не разобран) — со страной как раньше: скан со страной по каждому пакету",
     "rc=0" in out and "Подошёл первый пакет «stun»" in out and "-country DE" in wsf("args"), [out, wsf("args")])

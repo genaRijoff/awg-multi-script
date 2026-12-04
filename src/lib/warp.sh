@@ -694,15 +694,25 @@ _warp_reach_line() {
   local IFS=,; printf '%s' "${out[*]}" | sed 's/,/, /g'
 }
 
-# Узлы есть, но не в стране WS_CC — сказать об этом и не перебирать
-# обфускацию впустую: дело не в ней. 0 — так и есть (сказано).
-_warp_cc_unreachable() {
+# Узлы есть, но не в стране WS_CC (по обычной выборке) — 0
+_warp_cc_missing() {
   [[ -n "$WS_CC" ]] && (( ${#WS_REACH[@]} )) || return 1
-  [[ " ${WS_REACH[*]} " == *" $WS_CC "* ]] && return 1
-  err "В стране $(cc_label "$WS_CC") узлов WARP с этого сервера нет — дело не в обфускации"
-  info "Отсюда WARP доходит до: $(_warp_reach_line)"
-  info "Дата-центр выбирает сеть Cloudflare по пути от сервера — выбери одну из этих стран или «любая»"
-  return 0
+  [[ " ${WS_REACH[*]} " != *" $WS_CC "* ]]
+}
+
+# Широкий поиск в стране WS_CC: из каждой подсети не 5 адресов, а
+# WARP_WIDE_SAMPLE — один /24 раздаёт разные дата-центры, и в большой выборке
+# находятся те, которых нет в обычной. Код — как у _warp_scan_apply.
+_warp_wide_country() {
+  info "В обычной выборке узлов в стране $(cc_label "$WS_CC") нет — широкий поиск: по $WARP_WIDE_SAMPLE адресов из каждой подсети вместо 5, до $(( WARP_WIDE_TIME / 60 )) минут (можно отменить)..."
+  WS_TIMEOUT="$WARP_WIDE_TIME" _warp_scan_apply "$@" -n "$WARP_WIDE_SAMPLE" -jt 20 -country "$WS_CC"
+}
+
+# Ни обычный, ни широкий поиск в стране ничего не дали: дело не в обфускации
+_warp_cc_fail() {
+  err "В стране $(cc_label "$WS_CC") узлов WARP с этого сервера не нашлось — дело не в обфускации"
+  (( ${#WS_REACH[@]} )) && info "Отсюда WARP доходит до: $(_warp_reach_line)"
+  info "Дата-центр выбирает сеть Cloudflare по пути от сервера — выбери «Любая страна» или страну из списка"
 }
 
 # Лучший узел по замерам warpscout → в профиль, вместе с обфускацией AmneziaWG, с
@@ -721,8 +731,19 @@ warp_endpoint_best() {
     (( rc == 1 )) || return "$(( rc ? 1 : 0 ))"
     # Страна задана и пусто — вдруг её отсюда просто не достать: повтор не поможет
     if (( try == 1 )) && [[ -n "$WS_CC" ]]; then
+      local landed=0
+      grep -qiE 'no endpoint landed on country' <<< "$WS_OUT" && landed=1
       info "Проверяю, до каких стран отсюда доходит WARP..."
-      _warp_reach "${WS_ARGS[@]}" && _warp_cc_unreachable && return 1
+      _warp_reach "${WS_ARGS[@]}"
+      # Узлы есть, но не в этой стране (или сканер сам так сказал) — повтор той
+      # же выборки не поможет, поможет только большая
+      if _warp_cc_missing || (( landed )); then
+        _warp_wide_country "${WS_ARGS[@]}"
+        rc=$?
+        (( rc == 0 )) && return 0
+        (( rc == 1 )) && _warp_cc_fail
+        return 1
+      fi
     fi
   done
   err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $(cc_label "$WS_CC")} — его вывод:"
@@ -743,10 +764,17 @@ warp_obfs_find() {  # [страна|auto]
   for g in "${WARP_I1_KINDS[@]}"; do
     info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $(cc_label "$WS_CC")} (минута-две)..."
     # Со страной — сперва скан без неё: узлы с этим пакетом есть, но не в той
-    # стране — дальше перебирать незачем; узлов нет вовсе — следующий пакет.
+    # стране — широкий поиск в ней, другие пакеты тут не помогут; узлов нет
+    # вовсе — следующий пакет.
     # Вывод не разобран (старая сборка) — сразу скан со страной, как раньше
     if [[ -n "$WS_CC" ]] && _warp_reach -gen-i1 "$g"; then
-      _warp_cc_unreachable && return 1
+      if _warp_cc_missing; then
+        _warp_wide_country -gen-i1 "$g"
+        rc=$?
+        (( rc == 0 )) && { ok "Подошёл первый пакет «$g»"; return 0; }
+        (( rc == 1 )) && _warp_cc_fail
+        return 1
+      fi
       (( ${#WS_REACH[@]} )) || { warn "«$g» — рабочих узлов нет"; continue; }
     fi
     _warp_scan_apply -gen-i1 "$g" ${WS_CC:+-country "$WS_CC"}

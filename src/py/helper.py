@@ -3550,17 +3550,21 @@ def cmd_ws_countries():
     рвёт посреди сессии (torn-down и т. п.), не в счёт. Вход не JSON (старая
     сборка без -json) — выход 3: тогда о стране ничего не известно."""
     text = sys.stdin.read()
-    docs = []
-    try:
-        docs.append(json.loads(text))
-    except ValueError:
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith(("{", "[")):
-                try:
-                    docs.append(json.loads(line))
-                except ValueError:
-                    pass
+    # JSON сканера — вперемешку со строками хода («28/70»), одной строкой или
+    # с переносами: берём каждый целый JSON-объект, где бы он ни начинался
+    docs, dec, i = [], json.JSONDecoder(), 0
+    while True:
+        m = re.compile(r"[{\[]").search(text, i)
+        if not m:
+            break
+        try:
+            obj, end = dec.raw_decode(text, m.start())
+        except ValueError:
+            i = m.start() + 1
+            continue
+        if isinstance(obj, (dict, list)):
+            docs.append(obj)
+        i = end
     if not docs:
         sys.exit(3)
     colo_cc = {c[0]: c[1] for c in _colos()}
@@ -3571,7 +3575,8 @@ def cmd_ws_countries():
             for y in x:
                 walk(y)
         elif isinstance(x, dict):
-            node, ncc = str(x.get("node") or "").upper(), str(x.get("node_country") or "").upper()
+            node = str(x.get("node") or x.get("colo") or "").upper()
+            ncc = str(x.get("node_country") or x.get("country") or "").upper()
             cc = colo_cc.get(node) or (ncc if re.fullmatch(r"[A-Z]{2}", ncc) else "")
             if cc:
                 count[cc] = count.get(cc, 0) + 1
