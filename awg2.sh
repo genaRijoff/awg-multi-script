@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.77"
+VERSION="v1.2.78"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -474,8 +474,8 @@ WARP_SCOUT_COUNTRY="$WARP_DIR/scout-country"     # страна последне
 WARP_AUTOPILOT="$WARP_DIR/autopilot"             # есть файл — автопилот: WARP молчит — сначала другой узел
 WARP_AUTOPILOT_LAST="/tmp/awg-warp-autopilot"    # время последней попытки автопилота (не чаще раза в 30 минут)
 WARP_AUTOPILOT_GAP=1800
-WARP_WIDE_SAMPLE=40                              # широкий поиск в стране: адресов из каждой подсети (обычно 5)
-WARP_WIDE_TIME=900                               # и не дольше, секунд
+WARP_WIDE_SAMPLE=15                              # широкий поиск в стране: адресов из каждой подсети (обычно 5)
+WARP_WIDE_TIME=60                                # и не дольше минуты
 WARP_JUNK_TIME=600                               # перебор параметров find-junk — не дольше, секунд
 USQUE_DIR="/etc/usque"
 USQUE_CONF="$USQUE_DIR/config.json"
@@ -6748,8 +6748,9 @@ _warp_cc_missing() {
 # WARP_WIDE_SAMPLE — один /24 раздаёт разные дата-центры, и в большой выборке
 # находятся те, которых нет в обычной. Код — как у _warp_scan_apply.
 _warp_wide_country() {
-  info "В обычной выборке узлов в стране $(cc_label "$WS_CC") нет — широкий поиск: по $WARP_WIDE_SAMPLE адресов из каждой подсети вместо 5, до $(( WARP_WIDE_TIME / 60 )) минут (можно отменить)..."
-  WS_TIMEOUT="$WARP_WIDE_TIME" _warp_scan_apply "$@" -n "$WARP_WIDE_SAMPLE" -jt 20 -country "$WS_CC"
+  info "В обычной выборке узлов в стране $(cc_label "$WS_CC") нет — широкий поиск: по $WARP_WIDE_SAMPLE адресов из каждой подсети вместо 5, не дольше минуты..."
+  # Туннели — по 40 разом (обычно 10): втрое больше адресов за то же время
+  WS_TIMEOUT="$WARP_WIDE_TIME" _warp_scan_apply "$@" -n "$WARP_WIDE_SAMPLE" -jt 40 -country "$WS_CC"
 }
 
 # Ни обычный, ни широкий поиск в стране ничего не дали: дело не в обфускации
@@ -24928,5 +24929,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=2fd6d3280bafb138
+_BUILD_SUM=b257fe5616cce579
 main "$@"
