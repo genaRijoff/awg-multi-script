@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.74"
+VERSION="v1.2.75"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -2790,6 +2790,7 @@ mimicry_generate() {
   if (( OBF_LEVEL == 2 )); then gen_chain "$MIMICRY" "$CPS_DOMAIN" --only-i1
   else gen_chain "$MIMICRY" "$CPS_DOMAIN"; fi || { warn "Генератор не выдал пакетов — без мимикрии"; MIMICRY=none; OBF_LEVEL=1; return 0; }
   ok "Пакетов: ${#I_LINES[@]}, символов: $(i_chain_len)"
+  (( OBF_LEVEL == 3 && ${#I_LINES[@]} == 1 )) && warn "Пакет $MIMICRY крупный — под предел длины I1-I5 влез только I1"
   (( $(i_chain_len) > 2500 )) && warn "Цепочка длинная — в QR не влезет, выдавать файлом"
   return 0
 }
@@ -3369,6 +3370,7 @@ server_create_ready() {
 
 # Создание из S_* и выбранной мимикрии.
 server_create() {
+  expire_log_archive
   server_write || return 1
   if ! server_start_new; then
     err "Сервер не поднялся — конфиг сохранён: $SERVER_CONF"
@@ -3942,6 +3944,7 @@ server_reset() {
   # Снимок счётчиков — метка жизни таймера: старый после сброса заставил бы
   # сторож «чинить» таймер посреди создания нового сервера
   rm -f "$EXPIRE_STATE_DIR/transfer"
+  expire_log_archive
   web_vpn_changed
   ok "Сервер сброшен. Создать новый: Сервер → Создать сервер"
   log_info "сервер сброшен"
@@ -4952,6 +4955,15 @@ do_client_entry() {
 # «# orig_ips=» — разблокировка возвращает его на место. Метку «# expires=»
 # ставит и Telegram-бот, поэтому таймер нужен независимо от того, кто
 # назначил срок.
+
+# Новый сервер — новые клиенты: журнал сроков и лимитов прежних уходит в
+# .prev (один, прошлый), а пометки «предупреждён за час» — в корзину. Иначе
+# «Сроки клиентов» и события обзора показывали бы давно удалённых.
+expire_log_archive() {
+  [[ -s "$EXPIRE_LOG" ]] && mv -f "$EXPIRE_LOG" "$EXPIRE_LOG.prev" 2>/dev/null
+  rm -f "$EXPIRE_STATE_DIR"/warn1h_* 2>/dev/null
+  return 0
+}
 
 # Уведомление владельцам и админам бота — напрямую в Telegram, через прокси
 # бота: таймер работает и тогда, когда сам бот остановлен.
@@ -6700,6 +6712,41 @@ _warp_scan_apply() {
   return "$rc"
 }
 
+# Куда с этого сервера вообще доходит WARP: тот же скан без страны (-json) →
+# WS_REACH — коды стран узлов с рабочими endpoint. Узел решает сеть Cloudflare
+# по пути от сервера: из одной сети достижимы лишь несколько дата-центров, и
+# нужной страны среди них может не быть — тогда скан со страной пуст при любой
+# обфускации. 0 — разобрано (WS_REACH может быть пуст: узлов нет вовсе),
+# 1 — вывод не разобран (сборка без -json): о стране ничего не известно.
+WS_REACH=()
+_warp_reach() {
+  local out rc=0
+  WS_REACH=()
+  out=$(_warpscout_scan -P "$@" -json 2>/dev/null)
+  mapfile -t WS_REACH < <(py ws-countries <<< "$out" 2>/dev/null; echo "rc=$?")
+  [[ "${WS_REACH[-1]}" == rc=0 ]] || rc=1
+  unset 'WS_REACH[-1]'
+  return "$rc"
+}
+
+# Страны WS_REACH человеческими словами: «Нидерланды (NL), Германия (DE)»
+_warp_reach_line() {
+  local cc out=()
+  for cc in "${WS_REACH[@]}"; do out+=("$(cc_label "$cc")"); done
+  local IFS=,; printf '%s' "${out[*]}" | sed 's/,/, /g'
+}
+
+# Узлы есть, но не в стране WS_CC — сказать об этом и не перебирать
+# обфускацию впустую: дело не в ней. 0 — так и есть (сказано).
+_warp_cc_unreachable() {
+  [[ -n "$WS_CC" ]] && (( ${#WS_REACH[@]} )) || return 1
+  [[ " ${WS_REACH[*]} " == *" $WS_CC "* ]] && return 1
+  err "В стране $(cc_label "$WS_CC") узлов WARP с этого сервера нет — дело не в обфускации"
+  info "Отсюда WARP доходит до: $(_warp_reach_line)"
+  info "Дата-центр выбирает сеть Cloudflare по пути от сервера — выбери одну из этих стран или «любая»"
+  return 0
+}
+
 # Лучший узел по замерам warpscout → в профиль, вместе с обфускацией AmneziaWG, с
 # которой он прошёл. $1 — страна (DE, NL…), пусто — любая, auto — как в прошлый
 # раз (автопилот). Пусто — ещё раз (сбой сети на миг), потом — его же слова о причине.
@@ -6714,6 +6761,11 @@ warp_endpoint_best() {
     _warp_scan_apply "${WS_ARGS[@]}" ${WS_CC:+-country "$WS_CC"}
     rc=$?
     (( rc == 1 )) || return "$(( rc ? 1 : 0 ))"
+    # Страна задана и пусто — вдруг её отсюда просто не достать: повтор не поможет
+    if (( try == 1 )) && [[ -n "$WS_CC" ]]; then
+      info "Проверяю, до каких стран отсюда доходит WARP..."
+      _warp_reach "${WS_ARGS[@]}" && _warp_cc_unreachable && return 1
+    fi
   done
   err "warpscout не нашёл рабочий endpoint${WS_CC:+ в стране $(cc_label "$WS_CC")} — его вывод:"
   _warpscout_tail <<< "$WS_OUT"
@@ -6732,6 +6784,13 @@ warp_obfs_find() {  # [страна|auto]
   _warpscout_ready || return 1
   for g in "${WARP_I1_KINDS[@]}"; do
     info "Первый пакет «$g»: сканирую${WS_CC:+ в стране $(cc_label "$WS_CC")} (минута-две)..."
+    # Со страной — сперва скан без неё: узлы с этим пакетом есть, но не в той
+    # стране — дальше перебирать незачем; узлов нет вовсе — следующий пакет.
+    # Вывод не разобран (старая сборка) — сразу скан со страной, как раньше
+    if [[ -n "$WS_CC" ]] && _warp_reach -gen-i1 "$g"; then
+      _warp_cc_unreachable && return 1
+      (( ${#WS_REACH[@]} )) || { warn "«$g» — рабочих узлов нет"; continue; }
+    fi
     _warp_scan_apply -gen-i1 "$g" ${WS_CC:+-country "$WS_CC"}
     rc=$?
     (( rc == 0 )) && { ok "Подошёл первый пакет «$g»"; return 0; }
@@ -12517,6 +12576,7 @@ amnezia_migrate() {
     _amnezia_back "$c" "$restart"; _amnezia_state_clear; return 1
   fi
   mkdir -p "$AWG_DIR" && chmod 700 "$AWG_DIR"
+  expire_log_archive
   if ! { printf '%s\n\n' "$sum"; _postup_lines "$net" "$dev"; py amnezia-conf "$d" peers; } | write_file "$SERVER_CONF" 600; then
     err "awg0.conf не записан"
     rm -f "$SERVER_CONF"; _amnezia_back "$c" "$restart"; _amnezia_state_clear; return 1
@@ -12770,11 +12830,14 @@ update_available() {  # → версия, если новее текущей
 }
 
 _update_download() {  # файл
-  local mp url
+  local mp url prog=(-sS)
   url="$UPDATE_URL?nocache=$(date +%s)"
+  # Шкала curl — только в терминале: в журнале задачи (бот, панель) от неё
+  # остаются строки «####»
+  [[ -t 2 ]] && prog=(--progress-bar)
   for mp in "${GH_MIRRORS[@]}"; do
     [[ -n "$mp" ]] && info "Через зеркало ${mp}"
-    curl -fL --connect-timeout 10 --max-time 120 --progress-bar -H 'Cache-Control: no-cache' \
+    curl -fL --connect-timeout 10 --max-time 120 "${prog[@]}" -H 'Cache-Control: no-cache' \
       "${mp}${url}" -o "$1" && return 0
   done
   return 1
@@ -17409,7 +17472,8 @@ _api_client() {
       [[ -n "${1:-}" ]] || { _api_usage "client mimicry ИМЯ none|server|профиль[:уровень[:домен[:бюджет]]]"; return; }
       client_set_mimicry "$name" "$1" || return 1
       f=$(client_file "$name")
-      { _kv name "$name"; _kv file "$f"; _kv text:f "$f"; } | api_obj ;;
+      { _kv name "$name"; _kv file "$f"; _kv mimicry "$(mimicry_tag)"; _kv packets:n "${#I_LINES[@]}"
+        _kv text:f "$f"; } | api_obj ;;
     expire)
       [[ -n "${1:-}" ]] || { _api_usage "client expire ИМЯ unix-время|+30d|+12h|дата"; return; }
       client_expire_set "$name" "$(_api_ts "$1")" ;;
@@ -17438,12 +17502,15 @@ _api_client() {
   esac
 }
 
+# chain — сколько пакетов войдёт в цепочку: крупный QUIC под предел длины
+# I1-I5 влезает один, и «цепочка» из него — тот же I1.
 _api_mimicry() {
   local i id label hint
   for i in "${MIMICRY_INFO[@]}"; do
     IFS='|' read -r id label hint <<< "$i"
-    printf '%s\t%s\t%s\t%s\n' "$id" "$label" "$hint" "$(_profile_needs_domain "$id" && echo 1 || echo 0)"
-  done | api_rows id label hint domain:b
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$label" "$hint" "$(_profile_needs_domain "$id" && echo 1 || echo 0)" \
+      "$(_cps_fit "$(cps_default_budget "$id")" "$(_cps_pkt_len "$id")")"
+  done | api_rows id label hint domain:b chain:n
 }
 
 # ── Трафик по дням ────────────────────────────────────────
@@ -18349,7 +18416,8 @@ _api_job_start() {
   if _api_wants_stdin "$@"; then _api_stdin; cp "$API_IN" "$dir/stdin"; fi
   : > "$dir/log"
   unit=$(_api_job_unit "$id")
-  { _kv id "$id"; _kv cmd "$*"; _kv started:n "$(date +%s)"; _kv unit "$unit"; } | py json-kv > "$dir/meta.json"
+  { _kv id "$id"; _kv cmd "$*"; _kv started:n "$(date +%s)"; _kv unit "$unit"
+    _kv cancel:b "$(_b _api_job_cancellable "$@")"; } | py json-kv > "$dir/meta.json"
   [[ -n "${AWG2_UPDATE_CHANNEL:-}" ]] && envs+=("--setenv=AWG2_UPDATE_CHANNEL=$AWG2_UPDATE_CHANNEL")
   if command -v systemd-run &>/dev/null \
      && systemd-run --unit="$unit" --collect --quiet --description="awg2: $*" ${envs[@]+"${envs[@]}"} \
@@ -18360,8 +18428,45 @@ _api_job_start() {
     setsid "$API_SELF" api job run "$id" </dev/null &>/dev/null 8>&- &
     echo "$!" > "$dir/pid"
   fi
-  { _kv id "$id"; _kv unit "$unit"; } | api_obj
+  { _kv id "$id"; _kv unit "$unit"; _kv cancel:b "$(_b _api_job_cancellable "$@")"; } | api_obj
   ok "Задача $id: $*"
+}
+
+# Задачи, которые можно прервать без вреда: поиск и диагностика ничего не
+# меняют, пока ищут (найденное применяется одним коротким шагом в конце).
+# Установку, обновление, сборку модуля посреди работы не рвём.
+_api_job_cancellable() {
+  case "${1:-} ${2:-}" in
+    "warp endpoint"|"warp obfs"|"diag domains"|"diag sniff"|"xray diag") return 0 ;;
+  esac
+  return 1
+}
+
+# Отменить задачу: весь её процесс с детьми (warpscout, tcpdump) — юнит
+# systemd или группа процессов setsid. Итог — «Отменено», если она не
+# успела закончиться сама.
+_api_job_stop() {
+  local id="$1" dir="$API_JOBS/$1" args=() pid i
+  [[ "$id" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ && -d "$dir" ]] || { err "Задачи ${id:-?} нет"; return 1; }
+  [[ -f "$dir/result.json" ]] || ! _api_job_active "$id" || {
+    mapfile -d '' -t args < "$dir/cmd" 2>/dev/null
+    _api_job_cancellable ${args[@]+"${args[@]}"} || { err "Эту задачу не прервать без вреда — дождись конца"; return 1; }
+    if [[ -f "$dir/pid" ]]; then
+      pid=$(cat "$dir/pid")
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    else
+      systemctl stop "$(_api_job_unit "$id")" 2>/dev/null
+    fi
+    for i in 1 2 3 4 5 6 7 8 9 10; do _api_job_active "$id" || break; sleep 0.5; done
+    _api_job_active "$id" && [[ -f "$dir/pid" ]] && kill -KILL -- "-$pid" 2>/dev/null
+    if [[ ! -f "$dir/result.json" ]]; then
+      echo "  ▲ Отменено" >> "$dir/log"
+      printf '%s\n' '{"ok": false, "rc": 130, "data": null, "log": "", "error": "Отменено"}' | write_file "$dir/result.json" 600
+    fi
+    ok "Задача $id отменена"
+    return 0
+  }
+  info "Задача $id уже закончилась"
 }
 
 _api_job_active() {  # id → 0, если задача ещё выполняется
@@ -18390,7 +18495,8 @@ _api_job() {
         [[ -f "$API_JOBS/$d/result.json" ]] || ! _api_job_active "$d" || active+=("$d")
       done
       py api-jobs "$API_JOBS" ${active[@]+"${active[@]}"} > "$API_DATA" ;;
-    *) _api_usage "job start КОМАНДА...|status ID [СМЕЩЕНИЕ]|list" ;;
+    stop) _api_job_stop "$id" ;;
+    *) _api_usage "job start КОМАНДА...|status ID [СМЕЩЕНИЕ]|list|stop ID" ;;
   esac
 }
 
@@ -20488,7 +20594,7 @@ if __name__ == "__main__":
 '
 # CPS_GENERATOR_END v2
 
-_PY_HELPER_SUM=b35d8e689f25c968
+_PY_HELPER_SUM=34f870366c1c3c17
 IFS= read -r -d '' _PY_HELPER <<'__AWG2_PY_HELPER__' || true
 """Встроенный помощник awg2: разбор и атомарная правка конфигов, JSON Xray,
 расчёты подсетей, разбор pcap. Вызывается как `py <команда> [аргументы]`.
@@ -24035,6 +24141,48 @@ def colo_countries():
                   key=lambda r: _fold(r["name"]))
 
 
+def cmd_ws_countries():
+    """Вывод warpscout scan -json (stdin) → коды стран узлов, где есть рабочие
+    endpoint, по убыванию числа (поровну — в порядке вывода сканера). Страна — по коду узла (FRA → DE) из таблицы
+    дата-центров, нет его там — node_country из двух букв. Узлы, которые DPI
+    рвёт посреди сессии (torn-down и т. п.), не в счёт. Вход не JSON (старая
+    сборка без -json) — выход 3: тогда о стране ничего не известно."""
+    text = sys.stdin.read()
+    docs = []
+    try:
+        docs.append(json.loads(text))
+    except ValueError:
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith(("{", "[")):
+                try:
+                    docs.append(json.loads(line))
+                except ValueError:
+                    pass
+    if not docs:
+        sys.exit(3)
+    colo_cc = {c[0]: c[1] for c in _colos()}
+    count = {}
+
+    def walk(x):
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            node, ncc = str(x.get("node") or "").upper(), str(x.get("node_country") or "").upper()
+            cc = colo_cc.get(node) or (ncc if re.fullmatch(r"[A-Z]{2}", ncc) else "")
+            if cc:
+                count[cc] = count.get(cc, 0) + 1
+            for k, v in x.items():
+                if isinstance(v, (dict, list)) and not re.search(r"torn|drop|fail|error|reject", str(k), re.I):
+                    walk(v)
+    for d in docs:
+        walk(d)
+    order = list(count)
+    for cc in sorted(count, key=lambda c: (-count[c], order.index(c))):
+        print(cc)
+
+
 def cmd_colo(code):
     """FRA → «Frankfurt<TAB>DE<TAB>Германия»; неизвестный код — пусто, код 1."""
     code = code.strip().upper()
@@ -24719,7 +24867,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
-    "colo": cmd_colo, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
+    "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():
@@ -24739,5 +24887,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=782d3a7fec1db477
+_BUILD_SUM=cd0c013e2b4a2b3e
 main "$@"
