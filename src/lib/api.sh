@@ -1497,18 +1497,19 @@ _api_batch_readonly() {  # пакет — без очереди, только е
 }
 
 _api_batch() {
-  local dir k n triples=() args=()
+  local dir k n rc triples=() args=()
   _api_batch_cmds "$@"
   (( ${#BATCH_OFF[@]} )) || { _api_usage "batch КОМАНДА [аргументы] [-- КОМАНДА...]"; return; }
   _api_batch_readonly "$@" || { err "В пакете — только читающие команды"; return 2; }
   mktmp dir -d || return 1
   # Службы и метки конфига — один раз на все команды пакета; сводка и server
-  # info вместе — и ядро с модулем (иначе обе считали бы его сами); статус
-  # Xray — и список клиентов
-  local need=(markers)
-  [[ " ${BATCH_ARGS[*]} " == *" status "* || " ${BATCH_ARGS[*]} " == *" tunnels status "* ]] && need+=(units)
-  [[ " ${BATCH_ARGS[*]} " == *" xray status "* ]] && need+=(clients)
-  [[ " ${BATCH_ARGS[*]} " == *" status "* && " ${BATCH_ARGS[*]} " == *" server info "* ]] && need+=(kernel)
+  # info вместе — и ядро с модулем (иначе обе считали бы его сами); статусы
+  # Xray и WARP — и список клиентов
+  local need=(markers) all=" ${BATCH_ARGS[*]} "
+  [[ "$all" == *" status "* || "$all" == *" tunnels status "* || "$all" == *" exits status "* || "$all" == *" warp status "* ]] \
+    && need+=(units)
+  [[ "$all" == *" xray status "* || "$all" == *" warp status "* ]] && need+=(clients)
+  [[ "$all" == *" status "* && "$all" == *" server info "* ]] && need+=(kernel)
   _api_ro_prefetch "${need[@]}"
   for k in "${!BATCH_OFF[@]}"; do
     args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
@@ -1522,9 +1523,11 @@ _api_batch() {
   done
   wait
   for (( n = 0; n < ${#BATCH_OFF[@]}; n++ )); do
-    triples+=("$(cat "$dir/$n.rc" 2>/dev/null || echo 1)" "$dir/$n.data" "$dir/$n.log")
+    rc=1; read -r rc 2>/dev/null < "$dir/$n.rc"
+    triples+=("${rc:-1}" "$dir/$n.data" "$dir/$n.log")
   done
-  py api-batch-env "${triples[@]}" > "$API_DATA"
+  # Список ответов собирает тот же Python, что и весь ответ (api-envelope)
+  _api_defer batch-env "${triples[@]}" < /dev/null
 }
 
 # ── Где время у команды ───────────────────────────────────

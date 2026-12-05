@@ -614,18 +614,19 @@ warp_obfs_line() {
 colo_label() {
   local city="" cc="" name=""
   [[ "${1:-}" =~ ^[A-Z]{3}$ ]] || { printf '%s' "${1:-}"; return 0; }
-  IFS=$'\t' read -r city cc name < <(py colo "$1" 2>/dev/null) || true
+  IFS=$'\t' read -r city cc name < <(pyc "colo-$1" "" colo "$1" 2>/dev/null) || true
   if [[ -n "$city" ]]; then printf '%s, %s (%s)' "$city" "${name:-$cc}" "$1"; else printf '%s' "$1"; fi
 }
 
 # Страна по коду: DE → «Германия (DE)»; нет в таблице — код. Таблица не
-# меняется — ответ запоминается (статус WARP спрашивает его дважды)
+# меняется — ответ запоминается в памяти (статус WARP спрашивает его дважды)
+# и на диске (pyc): каждое открытие статуса — это был отдельный Python
 declare -gA _CC_LABEL=()
 cc_label() {
   local cc="" name=""
   [[ "${1:-}" =~ ^[A-Z]{2}$ ]] || { printf '%s' "${1:-}"; return 0; }
   if [[ -z "${_CC_LABEL[$1]:-}" ]]; then
-    IFS=$'\t' read -r cc name < <(py colo-find "$1" 2>/dev/null) || true
+    IFS=$'\t' read -r cc name < <(pyc "cc-$1" "" colo-find "$1" 2>/dev/null) || true
     if [[ "$cc" == "$1" && -n "$name" ]]; then _CC_LABEL[$1]="$name ($1)"; else _CC_LABEL[$1]=$1; fi
   fi
   printf '%s' "${_CC_LABEL[$1]}"

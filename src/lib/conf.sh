@@ -178,7 +178,8 @@ client_files_sync_suffix() {
 
 # Клиенты сервера: строки «имя<TAB>ключ<TAB>AllowedIPs<TAB>expires<TAB>orig_ips<TAB>mimicry
 # <TAB>limit<TAB>blocked_by».
-clients_tsv() { server_exists || return 0; py peers "$SERVER_CONF"; }
+# Разбор конфига — с диска, пока конфиг тот же (pyc: только в читающем вызове API)
+clients_tsv() { server_exists || return 0; pyc peers "$SERVER_CONF" peers "$SERVER_CONF"; }
 # То же через «|»: табуляция для read — пробельный разделитель, подряд идущие
 # табы схлопываются, и пустые колонки (срок, orig_ips) сдвигают соседние.
 clients_psv() { clients_tsv | tr '\t' '|'; }

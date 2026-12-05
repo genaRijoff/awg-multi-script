@@ -3769,7 +3769,8 @@ def cmd_api_batch_env(*triples):
 
 
 _DEFER = "#awg2-defer\t"
-_DEFER_FN = {"json-kv": "cmd_json_kv", "json-rows": "cmd_json_rows", "json-list": "cmd_json_list"}
+_DEFER_FN = {"json-kv": "cmd_json_kv", "json-rows": "cmd_json_rows", "json-list": "cmd_json_list",
+             "batch-env": "cmd_api_batch_env"}
 
 
 def _deferred(raw):

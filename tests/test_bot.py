@@ -1656,8 +1656,8 @@ async def run():
         seen.clear()
         await asyncio.gather(botapi.call("tunnels", "status", fresh=True), botapi.call("warp", "status", fresh=True),
                              botapi.call("xray", "status", fresh=True))
-        chk("сетевая warp status — не в пакете (быстрые не ждут её)", ("warp", "status") in seen
-            and not any(a[0] == "batch" and "warp" in a for a in seen), seen)
+        chk("warp status — в том же пакете, что и остальные статусы «Туннелей» (Cloudflare он помнит сам)",
+            [a[0] for a in seen] == ["batch"] and "warp" in seen[0] and seen[0].count("--") == 2, seen)
         seen.clear()
         r1 = await botapi.call("clients", "list", fresh=True)
         chk("одиночное чтение — без пакета", seen == [("clients", "list")] and r1.ok, seen)

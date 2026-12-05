@@ -38,7 +38,8 @@ xray_tags() {
 # выход по умолчанию, observatory, теги и карточки выходов. Статус звал на это
 # по Python на пункт — в API и в текстовом журнале вместе больше десятка, а на
 # слабом VPS каждый ~0,1 с. В читающем вызове API (API_RO, конфиг не меняется)
-# — один раз на вызов: зови в этой оболочке до подпроцессов $(…) и конвейеров
+# — один раз на вызов: зови в этой оболочке до подпроцессов $(…) и конвейеров.
+# Там же — с диска (pyc), пока конфиг и список подписки те же
 _XF_ON=0 _XF_BAL=off _XF_MAIN="" _XF_OBS='{}' _XF_LINE=""
 _XF_TAGS=() _XF_OUTS=()
 _xray_facts() {
@@ -52,7 +53,7 @@ _xray_facts() {
       bal) _XF_BAL=$v ;; main) _XF_MAIN=$v ;; obs) _XF_OBS=$v ;; line) _XF_LINE=$v ;;
       tag) _XF_TAGS+=("$v") ;; out) _XF_OUTS+=("$v") ;;
     esac
-  done < <(py xray-facts "$XRAY_CONF" "$XRAY_SUB_LIST" 2>/dev/null)
+  done < <(pyc xray-facts "$XRAY_CONF $XRAY_SUB_LIST" xray-facts "$XRAY_CONF" "$XRAY_SUB_LIST" 2>/dev/null)
   return 0
 }
 # Версия Xray (26.3.27). Запомнена в $STATE_DIR/xray_ver до смены бинаря:

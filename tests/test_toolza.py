@@ -2670,14 +2670,50 @@ rc, out, _ = bash(f'XRAY_BIN="{VB}"; WARPSCOUT_BIN="{VB}"; rm -f "$STATE_DIR/xra
                   'echo "$a $b $s $t $c $n1 $n2"')
 chk("версии Xray и warpscout — из памяти; новый бинарь — спросить заново",
     out.split() == ["9.8.7", "9.8.7", "9.8.7", "9.8.7", "9.8.7", "2", "3"], out)
-rc, out, _ = bash(f'PYC="{TMP}/pyc"; : > "$PYC"; eval "$(declare -f py | sed "1s/^py/_py0/")"; py() {{ echo "$1" >> "$PYC"; _py0 "$@"; }}; '
-                  'cc_label DE >/dev/null; a=$(cc_label DE); b=$(cc_label DE); c=$(cc_label ZZ); echo "$a|$b|$c|$(grep -c colo-find "$PYC")"')
-chk("подпись страны — из памяти: Python один раз на код", out.strip() == "Германия (DE)|Германия (DE)|ZZ|2", out)
+PC = f'PYC="{TMP}/pyc"; : > "$PYC"; eval "$(declare -f py | sed "1s/^py/_py0/")"; py() {{ echo "$1" >> "$PYC"; _py0 "$@"; }}; '
+rc, out, _ = bash(PC + '_py_mod && rm -f "$_PY_MOD"/cc-*.cache; '
+                  'cc_label DE >/dev/null; a=$(cc_label DE); b=$(cc_label DE); c=$(cc_label ZZ); n1=$(grep -c colo-find "$PYC"); '
+                  '_CC_LABEL=(); d=$(cc_label DE); echo "$a|$b|$c|$n1|$d|$(grep -c colo-find "$PYC")"')
+chk("подпись страны — из памяти, в другом запуске — с диска: Python один раз на код",
+    out.strip() == "Германия (DE)|Германия (DE)|ZZ|2|Германия (DE)|2", out)
+# Вывод Python — с диска, пока файлы те же (pyc); по файлам — только в читающем вызове API
+PCF = os.path.join(TMP, "pc.conf")
+with open(PCF, "w") as f:
+    f.write("[Interface]\nPrivateKey = X\n\n[Peer]\n# alice\nPublicKey = A=\nAllowedIPs = 10.9.0.2/32\n")
+rc, out, _ = bash(PC + f'F="{PCF}"; _py_mod && rm -f "$_PY_MOD"/pct*.cache; '
+                  'a=$(pyc pct "$F" peers "$F"); a2=$(pyc pct "$F" peers "$F"); n0=$(grep -c peers "$PYC"); '
+                  'API_RO=1; b=$(pyc pct "$F" peers "$F"); b2=$(pyc pct "$F" peers "$F"); n1=$(grep -c peers "$PYC"); '
+                  'printf "\n[Peer]\n# zed\nPublicKey = Z=\nAllowedIPs = 10.9.0.9/32\n" >> "$F"; '
+                  'c=$(pyc pct "$F" peers "$F"); c2=$(pyc pct "$F" peers "$F"); n2=$(grep -c peers "$PYC"); '
+                  'pyc pctx "$F" xray-facts /nonexistent; r1=$?; pyc pctx "$F" xray-facts /nonexistent; r2=$?; n3=$(grep -c xray-facts "$PYC"); '
+                  'e=$(pyc pcte "$F" colo-find QQ); e2=$(pyc pcte "$F" colo-find QQ); n4=$(grep -c colo-find "$PYC"); '
+                  'echo "$n0 $n1 $n2 $r1 $r2 $n3 $n4 $(stat -c %a "$_PY_MOD")"; '
+                  '[[ "$a" == "$a2" && "$a" == "$b" && "$b" == "$b2" ]] && echo same; [[ "$c" == "$c2" && "$c" != "$b" ]] && echo changed; '
+                  '[[ -z "$e$e2" ]] && echo empty; printf "%s\n" "$c" | cut -f1 | paste -sd, -')
+o = out.split("\n")
+chk("pyc: без API_RO — Python каждый раз; в читающем вызове — раз, пока файл тот же; файл поменялся — заново; "
+    "сбой не запоминается; пустой ответ — тоже ответ; кэш — в закрытой папке помощника",
+    o[0].split() == ["2", "3", "4", "1", "1", "2", "1", "700"] and o[1:5] == ["same", "changed", "empty", "alice,zed"], out)
 WS = (f'WARP_CONF="{TMP}/ws.conf"; printf "[Interface]\\nJc = 3\\n" > "$WARP_CONF"; WARP_AUTOPILOT="{TMP}/ws.ap"; touch "$WARP_AUTOPILOT"; '
       f'WARP_SCOUT_COUNTRY="{TMP}/ws.cc"; warp_backend() {{ echo wg; }}; warp_is_up() {{ return 1; }}; ')
 rc, out, _ = bash(WS + 'echo DE > "$WARP_SCOUT_COUNTRY"; warp_status | grep Автопилот; rm -f "$WARP_SCOUT_COUNTRY"; warp_status | grep Автопилот')
 chk("статус WARP: автопилот — страна без лишнего кода в конце или «любая страна»",
     re.sub(r"\x1b\[[0-9;]*m", "", out).split("\n")[:2] == ["  Автопилот : ● вкл страна Германия (DE)", "  Автопилот : ● вкл любая страна"], out)
+# Пакет «Туннелей» вместе с WARP: службы и клиенты — раз на всех, ответ — одним Python
+rc, out, _ = bash(XS + WS + 'echo DE > "$WARP_SCOUT_COUNTRY"; API_RO=1; API_DATA=$(mktemp); _api_batch xray status -- warp status -- exits status > /dev/null; '
+                  'n=$(grep -c "^N$" "$PYC"); : > "$PYC"; API_DATA=$(mktemp); _api_batch xray status -- warp status -- exits status > /dev/null; '
+                  'echo "N=$n $(sort "$PYC" | uniq -c | tr -s " " | paste -sd, -)"; head -c 21 "$API_DATA"; echo; py api-data "$API_DATA"')
+lines = out.splitlines()
+try:
+    bl = json.loads(lines[2])
+except (ValueError, IndexError):
+    bl = None
+chk("пакет xray, warp и exits status: клиенты — раз на всех, повторно — ни одного Python; список ответов — тем же Python, что и ответ",
+    lines[:2] == ["N=1 ", "#awg2-defer\tbatch-env"], lines[:2])
+chk("пакет: ответы по порядку, у каждого свои данные и журнал",
+    isinstance(bl, list) and len(bl) == 3 and all(x.get("ok") for x in bl)
+    and bl[0]["data"].get("tags") == ["vl1", "sub_2"] and bl[1]["data"].get("country_label") == "Германия (DE)"
+    and "Автопилот" in bl[1].get("log", "") and "nodes" in (bl[2].get("data") or {}), out[-1500:])
 
 print("Мимикрия как у сервера")
 with open(conf, "w") as f:
