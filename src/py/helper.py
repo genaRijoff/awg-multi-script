@@ -1924,20 +1924,56 @@ def cmd_xray_tags(path):
         print(t)
 
 
-def cmd_xray_outs(path, names=""):
+def _xray_out_rows(conf, names=""):
     """Выходы для карточек панели: тег, протокол, защита, транспорт, адрес, порт,
-    имя (у выходов подписки — из неё) (TSV)."""
+    имя (у выходов подписки — из неё) — строки TSV."""
     clean = lambda v: str(v).replace("\t", " ").replace("\n", " ")  # noqa: E731
     known = _sub_names(names) if names else {}
-    for o in jload(path).get("outbounds", []):
+    rows = []
+    for o in conf.get("outbounds", []):
         if not o.get("tag") or o.get("protocol") in SKIP_PROTO:
             continue
         st, sets = o.get("streamSettings") or {}, o.get("settings") or {}
         srv = (sets.get("vnext") or sets.get("servers") or [sets])[0] or {}
         port = srv.get("port") or 0
-        print("\t".join(clean(v) for v in (o["tag"], o.get("protocol", ""), st.get("security") or "none",
-                                          st.get("network") or "tcp", srv.get("address", ""),
-                                          port if isinstance(port, int) else 0, known.get(o["tag"], ""))))
+        rows.append("\t".join(clean(v) for v in (o["tag"], o.get("protocol", ""), st.get("security") or "none",
+                                                st.get("network") or "tcp", srv.get("address", ""),
+                                                port if isinstance(port, int) else 0, known.get(o["tag"], ""))))
+    return rows
+
+
+def cmd_xray_outs(path, names=""):
+    """Выходы для карточек панели (TSV, см. _xray_out_rows)."""
+    for row in _xray_out_rows(jload(path), names):
+        print(row)
+
+
+def cmd_xray_facts(path, names=""):
+    """Сводка конфига Xray одним запуском — для статуса (API и меню), который
+    звал на это по Python на каждый пункт: строки «ключ<TAB>значение»:
+    bal — балансировщик, main — выход по умолчанию, obs — observatory (JSON),
+    line — он же одной строкой, tag — выход (по строке на каждый), out —
+    карточка выхода (TSV). Пункт, который не прочитался, пропущен: оболочка
+    подставит то же, что при сбое отдельной команды."""
+    try:
+        conf = jload(path)
+    except (OSError, ValueError):
+        sys.exit(1)
+    one = lambda v: str(v).replace("\n", " ")  # noqa: E731
+    out = []
+    for key, fn in (("bal", lambda: _xray_balancer(conf)), ("main", lambda: _xray_main(conf)),
+                    ("obs", lambda: json.dumps(_obs_info(conf), ensure_ascii=False)),
+                    ("line", lambda: _obs_line(_obs_info(conf)))):
+        try:
+            out.append("%s\t%s" % (key, one(fn())))
+        except Exception:  # noqa: BLE001 — как упавшая отдельная команда
+            pass
+    for key, fn in (("tag", lambda: proxy_tags(conf)), ("out", lambda: _xray_out_rows(conf, names))):
+        try:
+            out += ["%s\t%s" % (key, one(v)) for v in fn()]
+        except Exception:  # noqa: BLE001
+            pass
+    print("\n".join(out))
 
 
 # ── Подписка ──────────────────────────────────────────────
@@ -2400,9 +2436,19 @@ def cmd_xray_balancer(path, strategy):
     jsave(path, conf)
 
 
+def _xray_balancer(conf):
+    b = conf.get("routing", {}).get("balancers") or []
+    return b[0].get("strategy", {}).get("type", "random") if b else "off"
+
+
 def cmd_xray_balancer_get(path):
-    b = jload(path).get("routing", {}).get("balancers") or []
-    print(b[0].get("strategy", {}).get("type", "random") if b else "off")
+    print(_xray_balancer(jload(path)))
+
+
+def _obs_line(info):
+    host = info["probeUrl"].split("://", 1)[-1][:40]
+    extra = " · параллельно" if info["enableConcurrency"] else ""
+    return "%s · %s%s" % (info["probeInterval"], host, extra)
 
 
 def cmd_xray_observatory_get(path, fmt="json"):
@@ -2413,9 +2459,7 @@ def cmd_xray_observatory_get(path, fmt="json"):
                               1 if info["enableConcurrency"] else 0))
         return
     if fmt == "line":
-        host = info["probeUrl"].split("://", 1)[-1][:40]
-        extra = " · параллельно" if info["enableConcurrency"] else ""
-        print("%s · %s%s" % (info["probeInterval"], host, extra))
+        print(_obs_line(info))
         return
     if fmt != "json":
         die("формат: json|shell|line")
@@ -2558,9 +2602,13 @@ def cmd_xray_main(path, tag):
     jsave(path, conf)
 
 
+def _xray_main(conf):
+    rule = _xray_main_rule(conf.get("routing", {}).get("rules", []))
+    return "balancer" if rule and rule.get("balancerTag") else (rule or {}).get("outboundTag", "")
+
+
 def cmd_xray_main_get(path):
-    rule = _xray_main_rule(jload(path).get("routing", {}).get("rules", []))
-    print("balancer" if rule and rule.get("balancerTag") else (rule or {}).get("outboundTag", ""))
+    print(_xray_main(jload(path)))
 
 
 def cmd_xray_prepare(path, mode, peers=""):
@@ -2750,7 +2798,13 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _typed(val, typ):
-    """Значение по типу ключа: s строка, n число, b да/нет, j JSON, f файл."""
+    """Значение по типу ключа: s строка, n число, b да/нет, j JSON, f файл;
+    L — список строк, R=колонки — список объектов (строки TSV): элементы через
+    \\x1f (_kvl, _kvr) — без отдельного Python на список, как с py json-list."""
+    if typ == "L":
+        return [x for x in val.split(KV_SEP) if x]
+    if typ.startswith("R="):
+        return _rows([_split_key(c) for c in typ[2:].split(",")], val.split(KV_SEP))
     if typ == "n":
         try:
             return int(val)
@@ -2777,9 +2831,23 @@ def _stdin_lines():
     return [l[:-1] if l.endswith("\r") else l for l in sys.stdin.read().split("\n")]
 
 
+KV_SEP = "\x1f"             # разделитель элементов в значениях L и R= (json-kv)
+
+
 def _split_key(key):
     name, _, typ = key.partition(":")
     return name, typ or "s"
+
+
+def _rows(spec, lines):
+    rows = []
+    for line in lines:
+        if not line:
+            continue
+        vals = line.split("\t")
+        vals += [""] * (len(spec) - len(vals))
+        rows.append({name: _typed(v, typ) for (name, typ), v in zip(spec, vals)})
+    return rows
 
 
 def cmd_json_kv():
@@ -2862,15 +2930,7 @@ def cmd_dns_check(path, *names):
 
 def cmd_json_rows(*cols):
     """Строки TSV → список объектов по колонкам «имя[:тип]»."""
-    spec = [_split_key(c) for c in cols]
-    rows = []
-    for line in _stdin_lines():
-        if not line:
-            continue
-        vals = line.split("\t")
-        vals += [""] * (len(spec) - len(vals))
-        rows.append({name: _typed(v, typ) for (name, typ), v in zip(spec, vals)})
-    print(json.dumps(rows, ensure_ascii=False))
+    print(json.dumps(_rows([_split_key(c) for c in cols], _stdin_lines()), ensure_ascii=False))
 
 
 def cmd_json_list():
@@ -4327,7 +4387,7 @@ COMMANDS = {
     "warp-merge": cmd_warp_merge, "ws-junk": cmd_ws_junk,
     "conf-hooks": cmd_conf_hooks, "mod-compat-patch": cmd_mod_compat_patch,
     "xray-link": cmd_xray_link, "xray-default": cmd_xray_default, "xray-add": cmd_xray_add,
-    "xray-del": cmd_xray_del, "xray-tags": cmd_xray_tags, "xray-outs": cmd_xray_outs, "xray-restore-clean": cmd_xray_restore_clean, "xray-probe": cmd_xray_probe,
+    "xray-del": cmd_xray_del, "xray-tags": cmd_xray_tags, "xray-outs": cmd_xray_outs, "xray-facts": cmd_xray_facts, "xray-restore-clean": cmd_xray_restore_clean, "xray-probe": cmd_xray_probe,
     "xray-probe-tag": cmd_xray_probe_tag, "xray-tun-probe": cmd_xray_tun_probe, "xray-compat": cmd_xray_compat,
     "xray-test-copy": cmd_xray_test_copy,
     "xray-balancer": cmd_xray_balancer, "xray-balancer-get": cmd_xray_balancer_get,

@@ -432,7 +432,7 @@ os.chmod(os.path.join(XSBIN, "systemctl"), 0o755)
 with open(ACTIVE) as f:
     act_before = f.read()
 XUP = (f'export PATH="{XSBIN}:$PATH" XRAY_CONF; server_exists() {{ return 0; }}; peers_sync() {{ :; }}; peers_seed() {{ :; }}; ')
-rc, out, err = bash(XRAY_ENV + XUP + 'py xray-tun-probe /dev/null 2>/dev/null; '
+rc, out, err = bash(XRAY_ENV + XUP + f'py xray-tun-probe "{TMP}/tun-probe.json" 2>/dev/null; '
                     'python3 - "$XRAY_CONF" <<"EOF"\nimport json, sys\nc = json.load(open(sys.argv[1]))\n'
                     'for i in c.get("inbounds", []):\n    if i.get("protocol") == "tun": i.get("settings", {}).pop("name", None)\n'
                     'json.dump(c, open(sys.argv[1], "w"))\nEOF\n'
@@ -2589,6 +2589,95 @@ chk("WARP trace вне читающего вызова (меню) — кажды
 rc, out, _ = bash(WT + 'curl() { echo C >> "$CALLS"; }; API_RO=1; warp_trace >/dev/null; warp_trace >/dev/null; '
                   'sed -i "1s/.*/$(( $(date +%s) - 40 ))/" "$STATE_DIR/warp-trace"; warp_trace >/dev/null; grep -c C "$CALLS"')
 chk("WARP trace без ответа — помнится только 30 с", out.strip() == "2", out)
+
+# Списки и таблицы в ответе — без отдельного Python (_kvl, _kvr): тот же JSON, что py json-list / json-rows
+rc, out, _ = bash('{ printf "a\\n\\nb c\\r\\n" | _kvl l; printf "x\\t1\\t0\\n\\nz\\t\\t1\\n" | _kvr r name n:n ok:b; '
+                  '_kvl e < /dev/null; _kvr t name < /dev/null; printf "a\\x1fb\\n" | _kvl s; } | py json-kv; '
+                  'printf "x\\t1\\t0\\n\\nz\\t\\t1\\n" | py json-rows name n:n ok:b; printf "a\\n\\nb c\\r\\n" | py json-list')
+lines = out.strip().splitlines()
+try:
+    got, rows, lst = (json.loads(x) for x in lines[:3])
+except ValueError:
+    got, rows, lst = {}, None, None
+chk("_kvl и _kvr: списки и таблицы — те же, что py json-list и json-rows; пустые — []",
+    got.get("l") == lst == ["a", "b c"] and got.get("r") == rows == [{"name": "x", "n": 1, "ok": False}, {"name": "z", "n": None, "ok": True}]
+    and got.get("e") == [] and got.get("t") == [] and got.get("s") == ["ab"], out)
+
+# Статус Xray: конфиг — одним запуском Python (xray-facts) на ответ и текстовый журнал
+XF = os.path.join(TMP, "xf.json")
+with open(XF, "w") as f:
+    json.dump({"inbounds": [{"tag": "socks-in", "protocol": "socks", "listen": "127.0.0.1", "port": 10808}],
+               "outbounds": [
+                   {"tag": "vl1", "protocol": "vless", "settings": {"vnext": [{"address": "a.example.com", "port": 443}]},
+                    "streamSettings": {"security": "reality", "network": "tcp"}},
+                   {"tag": "sub_2", "protocol": "trojan", "settings": {"servers": [{"address": "b.example.net", "port": 8443}]},
+                    "streamSettings": {"security": "tls", "network": "ws"}},
+                   {"tag": "direct", "protocol": "freedom"}],
+               "routing": {"balancers": [{"tag": "bal", "selector": ["vl1", "sub_2"], "strategy": {"type": "leastPing"}}],
+                           "rules": [{"inboundTag": ["socks-in"], "balancerTag": "bal"}]},
+               "observatory": {"subjectSelector": ["vl1"], "probeUrl": "https://www.google.com/generate_204",
+                               "probeInterval": "30s", "enableConcurrency": True}}, f)
+with open(os.path.join(TMP, "xf.list"), "w") as f:
+    f.write("sub_2\tNL 1\n")
+rc, out, _ = bash(f'C="{XF}"; py xray-facts "$C" "{TMP}/xf.list"; echo ---; py xray-balancer-get "$C"; py xray-main-get "$C"; '
+                  'py xray-observatory-get "$C"; py xray-observatory-get "$C" line; py xray-tags "$C"; echo ---; '
+                  f'py xray-outs "$C" "{TMP}/xf.list"; echo ---; py xray-facts /nonexistent; echo "rc=$?"')
+fa, one, outs, tail = (out.split("---\n") + ["", "", "", ""])[:4]
+fk = [l.split("\t", 1) for l in fa.splitlines()]
+one = one.splitlines()
+chk("xray-facts — то же, что балансировщик, выход по умолчанию, observatory, теги и карточки по отдельности",
+    len(one) >= 6 and fk[:4] == [["bal", one[0]], ["main", one[1]], ["obs", one[2]], ["line", one[3]]]
+    and [v for k, v in fk if k == "tag"] == one[4:] == ["vl1", "sub_2"]
+    and [v for k, v in fk if k == "out"] == outs.splitlines() and len(outs.splitlines()) == 2
+    and tail.strip() == "rc=1", out)
+XS = (f'XRAY_CONF="{XF}"; XRAY_SUB_LIST="{TMP}/xf.list"; XRAY_PEERS="{TMP}/xf.peers"; XRAY_STATE="{TMP}/xf.state"; '
+      f'XRAY_BIN="{fake_xray()}"; echo active > "$XRAY_STATE"; printf "10.23.45.2|sub_2\\n10.23.45.3|gone\\n" > "$XRAY_PEERS"; '
+      'ip() { [[ "$*" == "link show xray0" ]] && return 0; command ip "$@"; }; '
+      f'PYC="{TMP}/pyc"; _clients_name_ip() {{ echo N >> "$PYC"; printf "alice|10.23.45.2\\nbob|10.23.45.3\\n"; }}; '
+      'eval "$(declare -f py | sed "1s/^py/_py0/")"; py() { echo "$1" >> "$PYC"; _py0 "$@"; }; xray_tun_supported >/dev/null; : > "$PYC"; ')
+rc, out, _ = bash(XS + 'API_RO=1; API_DATA=$(mktemp); _api_xray status > "$API_DATA.log"; sort "$PYC" | uniq -c | tr -s " " | paste -sd, -; '
+                  'py api-data "$API_DATA"; cat "$API_DATA.log"')
+lines = out.splitlines()
+cnt = dict((p.split()[1], int(p.split()[0])) for p in lines[0].split(",") if p.strip()) if lines else {}
+try:
+    d = json.loads(lines[1])
+except (ValueError, IndexError):
+    d = {}
+log = re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(lines[2:]))
+chk("api xray status: конфиг — один xray-facts, клиенты — один раз, без отдельных Python на пункты и списки",
+    cnt == {"N": 1, "xray-facts": 1}, lines[:1])
+chk("api xray status: клиенты со своим выходом — имя, адрес и выход по полям (не одной строкой)",
+    d.get("clients") == [{"name": "alice", "ip": "10.23.45.2", "out": "sub_2"}, {"name": "bob", "ip": "10.23.45.3", "out": "gone"}], d)
+chk("api xray status: балансировщик, выход по умолчанию, observatory, теги и карточки выходов",
+    d.get("balancer") == "leastPing" and d.get("main") == "balancer" and (d.get("obs") or {}).get("on") is True
+    and d.get("tags") == ["vl1", "sub_2"] and [o.get("tag") for o in d.get("outs") or []] == ["vl1", "sub_2"]
+    and d["outs"][1].get("name") == "NL 1" and d["outs"][0].get("port") == 443 and d.get("version") == "26.3.27", d)
+chk("статус Xray текстом — на тех же данных: выходы, балансировщик, проверка, выход по умолчанию, свои выходы клиентов",
+    "Выходы    : vl1 sub_2" in log and "Балансир  : leastPing" in log and "Проверка  : 30s · www.google.com/generate_204" in log
+    and "По умолч. : балансировщик" in log and "alice → sub_2" in log and "alice → sub_2 (" not in log
+    and "bob → gone (выхода нет — по умолчанию)" in log and "Клиентов  : 2 из 2" in log, log)
+rc, out, _ = bash(XS + 'xray_status >/dev/null; sort "$PYC" | uniq -c | tr -s " " | paste -sd, -')
+chk("статус Xray в меню — конфиг одним xray-facts", "1 xray-facts" in out and "xray-tags" not in out
+    and "balancer-get" not in out and "main-get" not in out, out)
+# Версии Xray и warpscout — из памяти до смены бинаря
+VB = os.path.join(TMP, "vbin")
+with open(VB, "w") as f:
+    f.write('#!/bin/bash\necho V >> "$CALLS"; echo "Xray 9.8.7 (stub) warpscout v9.8.7"\n')
+os.chmod(VB, 0o755)
+rc, out, _ = bash(f'XRAY_BIN="{VB}"; WARPSCOUT_BIN="{VB}"; rm -f "$STATE_DIR/xray_ver" "$STATE_DIR/warpscout_ver"; : > "$CALLS"; '
+                  'a=$(xray_version); b=$(xray_version); s=$(_warpscout_version); t=$(_warpscout_version); n1=$(grep -c V "$CALLS"); '
+                  f'cp "{VB}" "{VB}.new"; mv -f "{VB}.new" "{VB}"; c=$(xray_version); n2=$(grep -c V "$CALLS"); '
+                  'echo "$a $b $s $t $c $n1 $n2"')
+chk("версии Xray и warpscout — из памяти; новый бинарь — спросить заново",
+    out.split() == ["9.8.7", "9.8.7", "9.8.7", "9.8.7", "9.8.7", "2", "3"], out)
+rc, out, _ = bash(f'PYC="{TMP}/pyc"; : > "$PYC"; eval "$(declare -f py | sed "1s/^py/_py0/")"; py() {{ echo "$1" >> "$PYC"; _py0 "$@"; }}; '
+                  'cc_label DE >/dev/null; a=$(cc_label DE); b=$(cc_label DE); c=$(cc_label ZZ); echo "$a|$b|$c|$(grep -c colo-find "$PYC")"')
+chk("подпись страны — из памяти: Python один раз на код", out.strip() == "Германия (DE)|Германия (DE)|ZZ|2", out)
+WS = (f'WARP_CONF="{TMP}/ws.conf"; printf "[Interface]\\nJc = 3\\n" > "$WARP_CONF"; WARP_AUTOPILOT="{TMP}/ws.ap"; touch "$WARP_AUTOPILOT"; '
+      f'WARP_SCOUT_COUNTRY="{TMP}/ws.cc"; warp_backend() {{ echo wg; }}; warp_is_up() {{ return 1; }}; ')
+rc, out, _ = bash(WS + 'echo DE > "$WARP_SCOUT_COUNTRY"; warp_status | grep Автопилот; rm -f "$WARP_SCOUT_COUNTRY"; warp_status | grep Автопилот')
+chk("статус WARP: автопилот — страна без лишнего кода в конце или «любая страна»",
+    re.sub(r"\x1b\[[0-9;]*m", "", out).split("\n")[:2] == ["  Автопилот : ● вкл страна Германия (DE)", "  Автопилот : ● вкл любая страна"], out)
 
 print("Мимикрия как у сервера")
 with open(conf, "w") as f:

@@ -23,8 +23,25 @@ API_ARGS=()
 
 # ── JSON ──────────────────────────────────────────────────
 # Строка для py json-kv: «ключ[:тип]<TAB>значение». Типы: n число, b да/нет,
-# j готовый JSON, f содержимое файла; без типа — строка.
+# j готовый JSON, f содержимое файла; без типа — строка; списки — _kvl, _kvr.
 _kv() { printf '%s\t%s\n' "$1" "${2//[$'\n\r']/ }"; }
+# Список и таблица из stdin — одной строкой для json-kv (элементы через \x1f):
+# JSON соберёт тот же Python, что и ответ. Через «:j "$(… | py json-list)"»
+# каждый список стоил отдельного запуска Python — на слабом VPS ~0,1 с
+_kvl() {  # ключ < строки → список непустых строк
+  local kv_lines=() IFS=$'\x1f'
+  mapfile -t kv_lines
+  kv_lines=("${kv_lines[@]//[$'\r\x1f']/}")
+  printf '%s:L\t%s\n' "$1" "${kv_lines[*]}"
+}
+_kvr() {  # ключ колонка[:тип]... < строки TSV → список объектов (как py json-rows)
+  local k="$1" c kv_lines=() IFS=,
+  shift; c="$*"
+  mapfile -t kv_lines
+  kv_lines=("${kv_lines[@]//[$'\r\x1f']/}")
+  IFS=$'\x1f'
+  printf '%s:R=%s\t%s\n' "$k" "$c" "${kv_lines[*]}"
+}
 _b() { if "$@" &>/dev/null; then echo 1; else echo 0; fi; }
 # Счётчик из файла или вывода команды: не число (нет интерфейса) — 0
 _n() { local v; v=$("$@" 2>/dev/null | head -1); [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 0; }
@@ -205,8 +222,8 @@ _api_server() {
             _kv proto "$(server_proto)"; _kv mtu:n "$(conf_iface_get MTU)"
             _kv clients:n "$(client_files | grep -c . || true)"
             while IFS=$'\t' read -r k v; do _kv "values.$k" "$v"; done <<< "$PARAMS_KEYS"
-            _kv errors:j "$(py json-list <<< "$PARAMS_ERR")"; _kv warnings:j "$(py json-list <<< "$PARAMS_WARN")"
-            _kv changed:j "$(py json-list <<< "$PARAMS_CHANGED")"; _kv breaking:j "$(py json-list <<< "$PARAMS_BREAKING")"
+            _kvl errors <<< "$PARAMS_ERR"; _kvl warnings <<< "$PARAMS_WARN"
+            _kvl changed <<< "$PARAMS_CHANGED"; _kvl breaking <<< "$PARAMS_BREAKING"
           } | api_obj ;;
         gen)
           [[ "${1:-pro}" =~ ^(lite|pro)$ ]] || { _api_usage "server params gen [lite|pro]"; return; }
@@ -215,7 +232,7 @@ _api_server() {
             while IFS=$'\t' read -r k v; do [[ -n "$k" ]] && _kv "values.$k" "$v"; done <<< "$PARAMS_GEN"; } | api_obj ;;
         set)
           server_params_set "$@" || return 1
-          { _kv changed:j "$(py json-list <<< "$PARAMS_CHANGED")"; _kv breaking:j "$(py json-list <<< "$PARAMS_BREAKING")"
+          { _kvl changed <<< "$PARAMS_CHANGED"; _kvl breaking <<< "$PARAMS_BREAKING"
             _kv clients:n "$PARAMS_CLIENTS"; } | api_obj ;;
         *) _api_usage "server params [check|gen [lite|pro]|set [force]] [Ключ=значение...]" ;;
       esac ;;
@@ -243,7 +260,7 @@ _api_module() {
   case "$a" in
     report)
       {
-        _kv kernel "$(uname -r)"; _kv kernels:j "$(installed_kernels | py json-list)"
+        _kv kernel "$(uname -r)"; installed_kernels | _kvl kernels
         _kv module "$(mod_tag)"; _kv tools "$(tools_tag)"; _kv loaded:b "$(_b mod_loaded)"
         _kv module_update "$(mod_update_available)"; _kv tools_update "$(tools_update_available)"
         _kv module_latest "$(upstream_latest mod)"; _kv tools_latest "$(upstream_latest tools)"
@@ -322,7 +339,7 @@ _api_clients_del() {
     if [[ -z "$pub" ]]; then warn "Нет клиента: $n"; continue; fi
     client_delete "$pub" && gone+=("$n")
   done
-  printf '%s\n' "${gone[@]}" | py json-list > "$API_DATA"
+  printf '%s\n' "${gone[@]}" | api_list
   (( ${#gone[@]} )) || { err "Никого не удалил"; return 1; }
 }
 
@@ -497,7 +514,7 @@ _api_diag() {
       if ! rows=$(diag_route "$2" "$3"); then printf '%s\n' "$rows"; return 1; fi
       { _kv client "$2"; _kv input "$3"
         _kv ip "$(clients_name_ip | awk -F'|' -v n="$2" '$1 == n {print $2; exit}')"
-        _kv rows:j "$(printf '%s\n' "$rows" | py json-rows ip kind dev note)"; } | api_obj ;;
+        printf '%s\n' "$rows" | _kvr rows ip kind dev note; } | api_obj ;;
     *) _api_usage "diag status|domains world|ru|sniff-list|sniff ИМЯ|dpi-hint|route КЛИЕНТ АДРЕС" ;;
   esac
 }
@@ -572,11 +589,11 @@ _api_tunnels() {
         _kv fail_block:b "$(_b tunfail_any_block)"
         _kv held "$(for n in $TUNFAIL_NAMES; do tunfail_held "$n" && tunfail_label "$n"; done | paste -sd, -)"
         # Счётчики интерфейсов туннелей (для карточек и сводки панели): есть — поднят
-        _kv ifs:j "$(for i in "$WARP_IF" "$XRAY_IF" "$T2S_IF"; do
-                      [[ -r "/sys/class/net/$i/statistics/rx_bytes" ]] || continue
-                      printf '%s\t%s\t%s\n' "$i" "$(_n cat "/sys/class/net/$i/statistics/rx_bytes")" \
-                        "$(_n cat "/sys/class/net/$i/statistics/tx_bytes")"
-                    done | py json-rows iface rx:n tx:n)"; } | api_obj ;;
+        for i in "$WARP_IF" "$XRAY_IF" "$T2S_IF"; do
+          [[ -r "/sys/class/net/$i/statistics/rx_bytes" ]] || continue
+          printf '%s\t%s\t%s\n' "$i" "$(_n cat "/sys/class/net/$i/statistics/rx_bytes")" \
+            "$(_n cat "/sys/class/net/$i/statistics/tx_bytes")"
+        done | _kvr ifs iface rx:n tx:n; } | api_obj ;;
     panic) tunnels_panic_reset quiet; ok "Туннели выключены — клиенты идут напрямую" ;;
     clients)
       case "${2:-}" in
@@ -609,6 +626,9 @@ _api_warp() {
   be=$(warp_backend)
   case "$a" in
     status)
+      _api_ro_prefetch units
+      # Подпись страны — в этой оболочке: её же спросит текстовый журнал
+      [[ -s "$WARP_SCOUT_COUNTRY" ]] && cc_label "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)" >/dev/null
       { _kv backend "$be"; _kv up:b "$(_b warp_is_up)"
         _kv configured:b "$(_b warp_configured)"
         _kv failed:b "$(_b test -f "$WARP_STATE.failed")"
@@ -673,18 +693,19 @@ _api_xray() {
   shift || true
   case "$a" in
     status)
-      { _kv installed:b "$(_b xray_installed)"; _kv up:b "$(_b xray_is_up)"
-        _kv version "$("$XRAY_BIN" version 2>/dev/null | head -1 | awk '{print $2}')"
+      local inst=0 bal=off main="" obs='{}' outs=()
+      # Конфиг — один Python на весь статус (и на текстовый журнал после него)
+      _api_ro_prefetch clients; _xray_facts
+      if xray_installed; then inst=1 bal=$_XF_BAL main=$_XF_MAIN obs=$_XF_OBS outs=("${_XF_OUTS[@]}"); fi
+      { _kv installed:b "$inst"; _kv up:b "$(_b xray_is_up)"
+        _kv version "$(xray_version)"
         _kv mode "$(xray_state_get tun_mode)"
-        _kv tags:j "$(xray_tags | py json-list)"
-        _kv balancer "$(xray_installed && py xray-balancer-get "$XRAY_CONF" 2>/dev/null || echo off)"
-        _kv main "$(xray_installed && py xray-main-get "$XRAY_CONF" 2>/dev/null)"
-        _kv obs:j "$(xray_installed && py xray-observatory-get "$XRAY_CONF" 2>/dev/null || echo '{}')"
-        _kv per_client:b "$(xray_installed && _b xray_tun_supported || echo 0)"
-        _kv clients:j "$(xray_client_outs | py json-rows name ip out)"
+        printf '%s\n' "${_XF_TAGS[@]}" | _kvl tags
+        _kv balancer "$bal"; _kv main "$main"; _kv obs:j "$obs"
+        _kv per_client:b "$( (( inst )) && _b xray_tun_supported || echo 0)"
+        xray_client_outs | tr '|' '\t' | _kvr clients name ip out
         # Выходы для карточек: протокол, защита, транспорт, адрес
-        _kv outs:j "$({ xray_installed && py xray-outs "$XRAY_CONF" "$XRAY_SUB_LIST" 2>/dev/null; } \
-                      | py json-rows tag proto sec net host port:n name)"
+        printf '%s\n' "${outs[@]}" | _kvr outs tag proto sec net host port:n name
         _kv ru:b "$(_b xray_ru_on)"; _kv fail "$(xray_fail)"; _kv sub:b "$(_b xray_sub_on)"; } | api_obj
       xray_status ;;
     # Трафик через выход работающего Xray (бот: выход отвалился на ходу).
@@ -778,11 +799,12 @@ _api_exits() {
   shift || true
   case "$a" in
     status)
+      _api_ro_prefetch units
       { _kv up:b "$(_b exits_is_up)"; _kv mode "$(exits_state_get mode)"; _kv new "$(exits_new_get)"
         _kv balancer "$(exits_state_get balancer)"; _kv single "$(exits_state_get single_exit)"
-        _kv order:j "$(exits_order | py json-list)"; _kv active "$(exits_is_up && exits_shared_now)"
+        exits_order | _kvl order; _kv active "$(exits_is_up && exits_shared_now)"
         _kv watch:b "$(_b unit_active "$EXITS_HEALTH_TIMER")"; _kv block:b "$(_b tunfail_block exits)"
-        _kv nodes:j "$(exits_node_rows | py json-rows name up:b endpoint hs:n rx:n tx:n proto health since:n why)"; } | api_obj
+        exits_node_rows | _kvr nodes name up:b endpoint hs:n rx:n tx:n proto health since:n why || true; } | api_obj
       # Проверка выхода в интернет через каждую ноду (до 5 с на ноду) — только по
       # «exits status check», для экрана exit-нод: список клиентов, обзор и туннели
       # зовут status на каждом открытии и ждать её не должны
@@ -850,8 +872,8 @@ _api_rudirect() {
         _kv ru:n "${e[0]:-0}"; _kv mine:n "${e[1]:-0}"; _kv excl:n "${e[2]:-0}"
         _kv updated:n "$(_rud_get UPDATED)"; _kv src "$(_rud_get SRC)"; _kv error "$(_rud_get ERROR)"
         _kv packets:n "${p:-0}"; _kv bytes:n "${b:-0}"
-        _kv direct:j "$(rudirect_list direct | py json-list)"
-        _kv tunnel:j "$(rudirect_list tunnel | py json-list)"
+        rudirect_list direct | _kvl direct
+        rudirect_list tunnel | _kvl tunnel
         _kv xray_ru:b "$(_b xray_ru_on)"; _kv tg:b "$(_b rudirect_tg_on)"
         _kv abroad "$(rudirect_abroad || true)"; } | api_obj ;;
     on) rudirect_enable ;;
@@ -918,8 +940,8 @@ _api_dns() {
       { _kv installed:b "$(_b dns_installed)"; _kv running:b "$(_b dns_running)"
         _kv intercept:b "$(_b dns_rules_ok)"
         _kv upstream "$(sed -n 's/^server_names[[:space:]]*=[[:space:]]*//p' "$DNS_PROXY_CONF" 2>/dev/null | tr -d "[]'\"" | head -1)"
-        _kv presets:j "$(for i in "${DNS_PRESETS[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | py json-rows names label)"
-        _kv popular:j "$(for i in "${DNS_POPULAR[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | py json-rows name label)"
+        for i in "${DNS_PRESETS[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | _kvr presets names label
+        for i in "${DNS_POPULAR[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | _kvr popular name label
       } | api_obj
       dns_status ;;
     install) dns_install "${1:-}" ;;
@@ -951,13 +973,13 @@ _api_wgobf() {
           _kv route "$(r=$(wgobf_get ROUTE); echo "${r:-direct}")"
           _kv warp "$(if warp_is_up; then echo up; elif warp_configured; then echo off; else echo none; fi)"
           _kv xray "$(if ! xray_installed; then echo none; elif xray_is_up; then echo up; else echo off; fi)"
-          _kv xray_tags:j "$({ xray_installed && xray_tun_supported && xray_tags; } | py json-list)"
+          { xray_installed && xray_tun_supported && xray_tags; } | _kvl xray_tags
           _kv exits "$(if [[ -z "$(exits_nodes)" ]]; then echo none; elif exits_is_up; then echo up; else echo off; fi)"
-          _kv exit_nodes:j "$(exits_nodes | py json-list)"
+          exits_nodes | _kvl exit_nodes
           # Основной профиль (max-dummy, idle-timeout), профили, профиль новых и IPv6 в туннеле
           _wgobf_preset main; _kv dummy:n "$PP_DUMMY"; _kv idle:n "$PP_IDLE"
           _kv default "$(wgobf_default_preset)"; _kv ph_version "$WGOBF_PH_VERSION"
-          _kv presets:j "$(_api_wgobf_presets "$uout" | py json-rows name port:n masking obfb:n dummy:n idle:n engine running:b clients:n ufw)"
+          _api_wgobf_presets "$uout" | _kvr presets name port:n masking obfb:n dummy:n idle:n engine running:b clients:n ufw
           _kv ipv6:b "$([[ "$(wgobf_get IPV6)" == 1 ]] && echo 1 || echo 0)"; _kv net6 "$(wgobf_get NET6)"
           _kv ipv6_why "$(wgobf_ipv6_why 2>/dev/null || true)"
         fi; } | api_obj
@@ -1008,9 +1030,9 @@ _api_wgobf() {
       wgobf_bundle_fresh "$name" || return 1
       { _kv name "$name"; _kv dir "$dir"; _kv phobos:f "$dir/phobos-link.txt"
         _kv preset "$(wgobf_client_preset "$name")"; _kv pub "$(wgobf_client_pub "$name")"
-        _kv files:j "$(for f in wg.conf obfuscator.conf wg-direct.conf phobos.conf keenetic.txt README.txt install-linux.sh; do
-                          [[ -f "$dir/$f" ]] && printf '%s\t%s\n' "$f" "$dir/$f"
-                        done | py json-rows name path)"; } | api_obj ;;
+        for f in wg.conf obfuscator.conf wg-direct.conf phobos.conf keenetic.txt README.txt install-linux.sh; do
+          if [[ -f "$dir/$f" ]]; then printf '%s\t%s\n' "$f" "$dir/$f"; fi
+        done | _kvr files name path; } | api_obj ;;
     restart) wgobf_installed || { err "WG + обфускатор не установлен"; return 1; }
              wgobf_restart && ok "Перезапущено" ;;
     masking) wgobf_set_masking "${1:-}" ;;
@@ -1159,8 +1181,8 @@ _api_web() {
         if web_installed; then
           _kv url "$(web_url)"; _kv user "$(web_conf_get WEB_USER)"; _kv port:n "$(web_conf_get WEB_PORT)"
           # Доступ: all | ip | vpn, список адресов и адрес панели изнутри VPN
-          _kv access "$(web_access_mode)"; _kv allow:j "$(web_access_allow | py json-list)"
-          _kv vpn_url "$(web_vpn_url 2>/dev/null)"; _kv vpn_nets:j "$(web_vpn_nets | py json-list)"
+          _kv access "$(web_access_mode)"; web_access_allow | _kvl allow
+          _kv vpn_url "$(web_vpn_url 2>/dev/null)"; web_vpn_nets | _kvl vpn_nets
         fi
         _kv cert:b "$(_b cert_installed)"; _kv cert_name "$(cert_get name)"; _kv cert_expires:n "$(cert_expires)"
       } | api_obj ;;
@@ -1201,10 +1223,10 @@ _api_antiscan() {
         _kv v4:n "${e[0]:-0}"; _kv v6:n "${e[1]:-0}"
         _kv updated:n "$(_antiscan_get UPDATED)"; _kv error "$(_antiscan_get ERROR)"
         _kv dropped:n "$( (( on )) && antiscan_dropped || echo 0)"
-        _kv lists:j "$(_api_antiscan_lists | py json-rows id name on:b entries:n)"
-        _kv top:j "$( (( on )) && antiscan_top 5 | py json-rows packets:n net org || echo '[]')"
-        _kv allow:j "$(_antiscan_allow_rows | py json-list)"
-        _kv ssh:j "$(_antiscan_ssh_peers | py json-list)"
+        _api_antiscan_lists | _kvr lists id name on:b entries:n
+        if (( on )); then antiscan_top 5 | _kvr top packets:n net org; else _kv top:j '[]'; fi
+        _antiscan_allow_rows | _kvl allow
+        _antiscan_ssh_peers | _kvl ssh || true
       } | api_obj ;;
     on) antiscan_enable ;;
     off) antiscan_disable ;;
@@ -1481,9 +1503,11 @@ _api_batch() {
   _api_batch_readonly "$@" || { err "В пакете — только читающие команды"; return 2; }
   mktmp dir -d || return 1
   # Службы и метки конфига — один раз на все команды пакета; сводка и server
-  # info вместе — и ядро с модулем (иначе обе считали бы его сами)
+  # info вместе — и ядро с модулем (иначе обе считали бы его сами); статус
+  # Xray — и список клиентов
   local need=(markers)
   [[ " ${BATCH_ARGS[*]} " == *" status "* || " ${BATCH_ARGS[*]} " == *" tunnels status "* ]] && need+=(units)
+  [[ " ${BATCH_ARGS[*]} " == *" xray status "* ]] && need+=(clients)
   [[ " ${BATCH_ARGS[*]} " == *" status "* && " ${BATCH_ARGS[*]} " == *" server info "* ]] && need+=(kernel)
   _api_ro_prefetch "${need[@]}"
   for k in "${!BATCH_OFF[@]}"; do

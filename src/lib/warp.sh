@@ -10,7 +10,7 @@ warp_backend() {
   [[ "$b" == usque ]] && echo usque || echo wg
 }
 
-warp_wg_possible()    { modprobe wireguard 2>/dev/null || [[ -d /sys/module/wireguard ]]; }
+warp_wg_possible()    { [[ -d /sys/module/wireguard ]] || modprobe wireguard 2>/dev/null; }
 # Профиль есть (wg или usque) — WARP можно включать
 warp_configured()     { [[ -f "$WARP_CONF" || -s "$USQUE_CONF" ]]; }
 warp_usque_possible() {
@@ -498,12 +498,22 @@ warp_health_off() {
 }
 
 # ── warpscout: поиск рабочего endpoint ────────────────────
-_warpscout_version() { "$WARPSCOUT_BIN" version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1; }
+# Запомнена в $STATE_DIR/warpscout_ver до смены бинаря: статус WARP спрашивает
+# её на каждом открытии, а запуск сканера на слабом VPS заметен
+_warpscout_version() {
+  local key k v cache="$STATE_DIR/warpscout_ver"
+  key=$(stat -c '%Y:%s:%i' "$WARPSCOUT_BIN" 2>/dev/null) || return 0
+  if read -r k v 2>/dev/null < "$cache" && [[ "$k" == "$key" && -n "$v" ]]; then echo "$v"; return 0; fi
+  v=$("$WARPSCOUT_BIN" version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)
+  [[ -n "$v" ]] && mkdir -p "$STATE_DIR" && echo "$key $v" > "$cache" 2>/dev/null
+  echo "$v"
+}
 
 # Последняя версия warpscout с GitHub — официальным установщиком (он же обновляет)
 _warpscout_install() {
   local f out
   [[ "$(go_arch)" =~ ^(amd64|arm64)$ ]] || { err "warpscout — только amd64/arm64"; return 1; }
+  rm -f "$STATE_DIR/warpscout_ver"           # запомненная версия — от прежнего бинаря
   mktmp f || return 1
   curl -4 -fsSL --max-time 60 https://raw.githubusercontent.com/vernette/warpscout/master/install.sh -o "$f" \
     || { err "Не скачался установщик warpscout (GitHub недоступен?)"; return 1; }
@@ -534,6 +544,7 @@ _warpscout_ready() {
 # Обновить warpscout (кнопка «Обновить скаут»): аккаунт остаётся прежним
 warpscout_update() {
   local was now
+  rm -f "$STATE_DIR/warpscout_ver"
   was=$(_warpscout_version)
   info "${was:+Сейчас warpscout $was — }ставлю последнюю версию с GitHub..."
   _warpscout_install || return 1
@@ -607,12 +618,17 @@ colo_label() {
   if [[ -n "$city" ]]; then printf '%s, %s (%s)' "$city" "${name:-$cc}" "$1"; else printf '%s' "$1"; fi
 }
 
-# Страна по коду: DE → «Германия (DE)»; нет в таблице — код
+# Страна по коду: DE → «Германия (DE)»; нет в таблице — код. Таблица не
+# меняется — ответ запоминается (статус WARP спрашивает его дважды)
+declare -gA _CC_LABEL=()
 cc_label() {
   local cc="" name=""
   [[ "${1:-}" =~ ^[A-Z]{2}$ ]] || { printf '%s' "${1:-}"; return 0; }
-  IFS=$'\t' read -r cc name < <(py colo-find "$1" 2>/dev/null) || true
-  if [[ "$cc" == "$1" && -n "$name" ]]; then printf '%s (%s)' "$name" "$1"; else printf '%s' "$1"; fi
+  if [[ -z "${_CC_LABEL[$1]:-}" ]]; then
+    IFS=$'\t' read -r cc name < <(py colo-find "$1" 2>/dev/null) || true
+    if [[ "$cc" == "$1" && -n "$name" ]]; then _CC_LABEL[$1]="$name ($1)"; else _CC_LABEL[$1]=$1; fi
+  fi
+  printf '%s' "${_CC_LABEL[$1]}"
 }
 
 # Страна поиска: две буквы — запомнить (её держит и автопилот), пусто — любая,
@@ -965,7 +981,8 @@ warp_status() {
     else echo -e "  Обфускация: ${D}нет — чистый WireGuard${N}"; fi
     if [[ -f "$WARP_AUTOPILOT" ]]; then
       cc=$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null || true)
-      echo -e "  Автопилот : ${G}● вкл${N} ${D}${cc:+страна $(cc_label "$cc")}${cc:-любая страна}${N}"
+      if [[ -n "$cc" ]]; then echo -e "  Автопилот : ${G}● вкл${N} ${D}страна $(cc_label "$cc")${N}"
+      else echo -e "  Автопилот : ${G}● вкл${N} ${D}любая страна${N}"; fi
     else echo -e "  Автопилот : ${D}○ выкл${N}"; fi
   fi
 }

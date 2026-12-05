@@ -125,12 +125,15 @@ unit_active() {
 }
 # Читающий вызов: что сводки спрашивают по многу раз — один раз заранее, в этой
 # оболочке (подпроцессы $(…) получают готовое). Только нужное команде:
-# units — службы, markers — метки awg0.conf, kernel — ядро и модуль
-_api_ro_prefetch() {  # units|markers|kernel...
+# units — службы, markers — метки awg0.conf, kernel — ядро и модуль,
+# clients — имена и адреса клиентов
+_api_ro_prefetch() {  # units|markers|kernel|clients...
   local w
   [[ -n "${API_RO:-}" ]] || return 0
   for w in "$@"; do
-    case "$w" in units) _ua_prefetch ;; markers) _conf_markers_load ;; kernel) _kfacts_load ;; esac
+    case "$w" in
+      units) _ua_prefetch ;; markers) _conf_markers_load ;; kernel) _kfacts_load ;; clients) _cni_load ;;
+    esac
   done
   return 0
 }
