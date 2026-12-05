@@ -2715,6 +2715,75 @@ chk("пакет: ответы по порядку, у каждого свои д
     and bl[0]["data"].get("tags") == ["vl1", "sub_2"] and bl[1]["data"].get("country_label") == "Германия (DE)"
     and "Автопилот" in bl[1].get("log", "") and "nodes" in (bl[2].get("data") or {}), out[-1500:])
 
+# Обфускатор в читающем вызове: настройки — из памяти, профили и список клиентов —
+# одним проходом; ответы — те же, что у функций по одному
+WGT = os.path.join(TMP, "wgt")
+os.makedirs(WGT, exist_ok=True)
+with open(os.path.join(WGT, "state"), "w") as f:
+    f.write("PORT=41000\nKEY=k=1\nEMPTY=\nC_wa=fast\nC_wb=bad\nC_wc=two\nC_wd=missing\nC_wa=two\nC_w.e=two\nPORT=1\n"
+            "P_fast=41001|abcdefghijklmnop1234|MEDIA|0|4|300\nP_bad=notaport|x|STUN|0|4|300\n"
+            "P_two=41002|abcdefghijklmnop5678|NONE|64|10|120\n")
+with open(os.path.join(WGT, "wg.conf"), "w") as f:
+    f.write("[Interface]\nPrivateKey = X\n\n[Peer]\n# client=wa\nPublicKey = WAPUB=\nAllowedIPs = 10.66.66.2/32, fd66::2/128\n\n"
+            "[Peer]\n# client=wb\nPublicKey = WBPUB=\nAllowedIPs = 10.66.66.3/32\n\n[Peer]\n# client=wc\nPublicKey = WCPUB=\n\n"
+            "[Peer]\n# client=wd\nAllowedIPs=10.66.66.5/32,fd66::5/128\nPublicKey=WDPUB=\n\n"
+            "[Peer]\n# client=wa\nPublicKey = WA2PUB=\nAllowedIPs = 10.66.66.9/32\n\n"
+            "[Peer]\n# client=w.e\nPublicKey = WEPUB=\nAllowedIPs = 10.66.66.4/32\n\n"
+            "[Peer]\n# client=wf\nAllowedIPs = 10.66.66.6/32\n")
+for n, body in (("w", "10.66.66.3\n10.66.66.2|x\n"), ("x", "10.66.66.2|vl1\n10.66.66.4\n10.66.66.3|zz\n"), ("e", "10.66.66.5|n1\n")):
+    with open(os.path.join(WGT, n + ".wgobf"), "w") as f:
+        f.write(body)
+WGP = (f'WGOBF_STATE="{WGT}/state"; WGOBF_WG_CONF="{WGT}/wg.conf"; WARP_PEERS="{WGT}/w"; XRAY_PEERS="{WGT}/x"; '
+       f'EXITS_PEERS="{WGT}/e"; PYC="{TMP}/pyc"; : > "$PYC"; ')
+ONE = ('one() { local n; for k in PORT KEY EMPTY NOPE C_wa; do printf "%s=[%s] " "$k" "$(wgobf_get "$k")"; done; echo; '
+       'while IFS= read -r n; do printf "%s|%s|%s|%s|%s|%s\\n" "$n" "$(wgobf_client_preset "$n")" "$(wgobf_client_pub "$n")" '
+       '"$(wgobf_client_ip "$n")" "$(wgobf_client_ip6 "$n")" "$(wgobf_route_of "$(wgobf_client_ip "$n")")"; done < <(wgobf_clients); '
+       'for p in main fast two; do printf "%s=%s " "$p" "$(_wgobf_preset_clients "$p" | grep -c .)"; done; echo; }; ')
+FAST = ('fast() { local n; for k in PORT KEY EMPTY NOPE C_wa; do printf "%s=[%s] " "$k" "$(wgobf_get "$k")"; done; echo; '
+        '_wgobf_peers_load; _wgobf_routes_load; _wgobf_client_presets; '
+        'while IFS= read -r n; do _wgobf_ips "${_WPA[$n]:-}"; printf "%s|%s|%s|%s|%s|%s\\n" "$n" "${_WCP[$n]}" "${_WPP[$n]}" '
+        '"$_WIP4" "$_WIP6" "$(if [[ -n "$_WIP4" ]]; then echo "${_WRT[$_WIP4]:-direct}"; else wgobf_route_of ""; fi)"; '
+        'done < <(wgobf_clients); '
+        'for p in main fast two; do printf "%s=%s " "$p" "${_WPC[$p]:-0}"; done; echo; }; ')
+rc, out, _ = bash(WGP + ONE + FAST + 'a=$(one); API_RO=1; sed() { echo SED >> "$PYC"; command sed "$@"; }; '
+                  'b=$(fast); echo "$a"; echo ---; echo "$b"; echo "sed=$(grep -c SED "$PYC")"')
+a, _, rest = out.partition("---\n")
+b, _, tail = rest.rpartition("sed=")
+chk("обфускатор из памяти: настройки, профили клиентов, ключи, адреса и маршруты — как у функций по одному; "
+    "sed — только на списки клиентов и профилей, не на каждый ключ",
+    a.strip() == b.strip() and tail.strip() == "3" and "PORT=[41000] KEY=[k=1] EMPTY=[] NOPE=[] C_wa=[fast]" in a
+    and "wa|fast|WAPUB=|10.66.66.2|fd66::2|warp:x" in a and "w.e|main|WEPUB=|10.66.66.4||xray" in a
+    and "wb|main|WBPUB=|10.66.66.3||warp" in a and "wf|main||10.66.66.6||direct" in a and "wc|two|WCPUB=|||direct" in a and "wd|main|WDPUB=|10.66.66.5|fd66::5|exits:n1" in a
+    and "main=4 fast=2 two=1" in a, out)
+# Службы профилей — одним systemctl к службам awg2; ufw status — с диска, пока правила те же
+rc, out, _ = bash(WGP + 'systemctl() { echo SC >> "$PYC"; [[ "$1" == is-active ]] || return 0; shift; '
+                  'for u; do [[ "$u" == *-p-fast* ]] && echo active || echo inactive; done; }; API_RO=1; '
+                  '_api_ro_prefetch units wgobf; unit_active awg-wgobf-p-fast.service && echo A; '
+                  'unit_active awg-wgobf-p-two.service || echo B; echo "sc=$(grep -c SC "$PYC")"')
+chk("службы профилей обфускатора — тем же разом, что службы awg2: два systemctl на всё",
+    out.split() == ["A", "B", "sc=2"], out)
+UF = os.path.join(TMP, "ufwc")
+os.makedirs(UF, exist_ok=True)
+rc, out, _ = bash(f'PYC="{TMP}/pyc"; : > "$PYC"; UFW_FILES="{UF}/ufw.conf {UF}/user.rules"; '
+                  f'echo ENABLED=yes > "{UF}/ufw.conf"; echo "41000/udp ALLOW Anywhere" > "{UF}/user.rules"; '
+                  f'ufw() {{ echo U >> "$PYC"; echo "Status: active"; cat "{UF}/user.rules"; }}; _py_mod && rm -f "$_PY_MOD"/ufw.cache; '
+                  'a=$(ufw_status_text); b=$(ufw_status_text); n0=$(grep -c U "$PYC"); API_RO=1; c=$(ufw_status_text); '
+                  f'd=$(ufw_status_text); n1=$(grep -c U "$PYC"); echo "41001/udp ALLOW Anywhere" >> "{UF}/user.rules"; '
+                  'e=$(ufw_status_text); n2=$(grep -c U "$PYC"); echo "$n0 $n1 $n2 $(ufw_port_state 41001/udp "$e") $(ufw_port_state 41001/udp "$d")"; '
+                  '[[ "$a" == "$d" ]] && echo same')
+chk("ufw status: в читающем вызове — раз, пока правила те же; правило добавилось — спросить заново",
+    out.split() == ["2", "3", "4", "open", "closed", "same"], out)
+VW = os.path.join(TMP, "wgobf-bin")
+with open(VW, "w") as f:
+    f.write('#!/bin/bash\necho V >> "$CALLS"; echo "WireGuard Obfuscator v1.6 (stub)"\n')
+os.chmod(VW, 0o755)
+rc, out, _ = bash(f'WGOBF_BIN="{VW}"; rm -f "$STATE_DIR/wgobf_ver"; : > "$CALLS"; a=$(_wgobf_bin_version_ro); '
+                  'b=$(_wgobf_bin_version_ro); n0=$(grep -c V "$CALLS"); API_RO=1; c=$(_wgobf_bin_version_ro); d=$(_wgobf_bin_version_ro); '
+                  f'n1=$(grep -c V "$CALLS"); cp "{VW}" "{VW}.n"; mv -f "{VW}.n" "{VW}"; e=$(_wgobf_bin_version_ro); '
+                  'echo "$a $b $c $d $e $n0 $n1 $(grep -c V "$CALLS")"')
+chk("версия обфускатора для статуса — запомнена до смены бинаря (вне API — каждый раз)",
+    out.split() == ["v1.6", "v1.6", "v1.6", "v1.6", "v1.6", "2", "3", "4"], out)
+
 print("Мимикрия как у сервера")
 with open(conf, "w") as f:
     f.write(OLD20.replace("# AWG_MIMICRY=quic", "# AWG_MIMICRY=dns\n# AWG_MIMICRY_DOMAIN=example.com\n# AWG_OBF_LEVEL=2"))

@@ -959,7 +959,9 @@ _api_wgobf() {
   shift || true
   case "$a" in
     status)
-      # ufw медленный (Python) — один вызов на все порты
+      # Настройки и службы профилей — раз на вызов; ufw медленный (Python) — один
+      # вызов на все порты (и с диска, пока правила те же)
+      _api_ro_prefetch units wgobf
       wgobf_installed && { uout=$(ufw_status_text); u=$(ufw_port_state "$(wgobf_get PORT)/udp" "$uout"); }
       { _kv installed:b "$(_b wgobf_installed)"; _kv running:b "$(_b wgobf_running)"
         _kv version "$WGOBF_VERSION"
@@ -1001,16 +1003,30 @@ _api_wgobf() {
     ipv6) wgobf_ipv6 "${1:-}" ;;
     clients)
       wgobf_installed || { echo '[]' > "$API_DATA"; return 0; }
-      dump=$(wg show "$WGOBF_IF" dump 2>/dev/null | tail -n +2 || true); now=$(date +%s)
+      # Конфиг, маршруты, профили и счётчики WireGuard — по разу на весь список,
+      # дальше без программ на клиента (было по десятку awk и grep на каждого)
+      local -A hsm=() rxm=() txm=()
+      local route preset ip6 k
+      _wgobf_peers_load; _wgobf_routes_load; _wgobf_client_presets
+      now=${EPOCHSECONDS:-$(date +%s)}
+      while IFS=$' \t' read -r k _ _ _ hs rx tx _; do
+        [[ -n "$k" && -z "${hsm[$k]+x}" ]] || continue
+        hsm[$k]=$hs; rxm[$k]=$rx; txm[$k]=$tx
+      done < <(wg show "$WGOBF_IF" dump 2>/dev/null | tail -n +2 || true)
       while IFS= read -r name; do
-        pub=$(wgobf_client_pub "$name"); ip=$(wgobf_client_ip "$name")
+        if [[ -n "$name" ]]; then
+          pub=${_WPP[$name]:-}; _wgobf_ips "${_WPA[$name]:-}"; ip=$_WIP4; ip6=$_WIP6; preset=${_WCP[$name]:-main}
+        else
+          pub=$(wgobf_client_pub "$name"); ip=$(wgobf_client_ip "$name"); ip6=$(wgobf_client_ip6 "$name")
+          preset=$(wgobf_client_preset "$name")
+        fi
+        if [[ -n "$ip" ]]; then route=${_WRT[$ip]:-direct}; else route=$(wgobf_route_of "$ip"); fi
         # Рукопожатие и трафик с подъёма wgobf0 (счётчики WireGuard)
         hs="" rx="" tx=""          # у нового клиента строки в dump нет: прошлый не тянется
-        read -r hs rx tx < <(awk -v k="$pub" '$1 == k {print $5, $6, $7; exit}' <<< "$dump") || true
+        [[ -n "$pub" ]] && { hs=${hsm[$pub]:-}; rx=${rxm[$pub]:-}; tx=${txm[$pub]:-}; }
         [[ "${hs:-}" =~ ^[0-9]+$ ]] && (( hs > 0 )) && hs=$((now - hs)) || hs=""
         [[ "${rx:-}" =~ ^[0-9]+$ ]] || rx=0; [[ "${tx:-}" =~ ^[0-9]+$ ]] || tx=0
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ip" "$hs" "$rx" "$tx" "$(wgobf_route_of "$ip")" \
-          "$(wgobf_client_preset "$name")" "$pub" "$(wgobf_client_ip6 "$name")"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ip" "$hs" "$rx" "$tx" "$route" "$preset" "$pub" "$ip6"
       done < <(wgobf_clients) | api_rows name ip ago:n rx:n tx:n route preset pub ip6 ;;
     route) wgobf_route_set "${1:-}" "${2:-}" ;;
     rename)
@@ -1047,11 +1063,12 @@ _api_wgobf() {
 # max-dummy, idle, движок, служба работает, клиентов, порт в UFW (off|open|closed)
 _api_wgobf_presets() {  # вывод ufw status
   local p u
+  _wgobf_client_presets
   for p in main $(wgobf_presets); do
     _wgobf_preset "$p" || continue
     if [[ "$p" == main ]]; then u="$WGOBF_UNIT"; else u=$(_wgobf_preset_unit "$p"); fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$PP_PORT" "$PP_MASK" "$PP_EOBFB" "$PP_DUMMY" "$PP_IDLE" \
-      "$(_wgobf_engine "$PP_MASK" "$PP_OBFB")" "$(_b unit_active "$u")" "$(_wgobf_preset_clients "$p" | grep -c . || true)" \
+      "$(_wgobf_engine "$PP_MASK" "$PP_OBFB")" "$(_b unit_active "$u")" "${_WPC[$p]:-0}" \
       "$(ufw_port_state "$PP_PORT/udp" "${1:-}")"
   done
 }
@@ -1510,6 +1527,7 @@ _api_batch() {
     && need+=(units)
   [[ "$all" == *" xray status "* || "$all" == *" warp status "* ]] && need+=(clients)
   [[ "$all" == *" status "* && "$all" == *" server info "* ]] && need+=(kernel)
+  [[ "$all" == *" wgobf "* ]] && need+=(wgobf)
   _api_ro_prefetch "${need[@]}"
   for k in "${!BATCH_OFF[@]}"; do
     args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
