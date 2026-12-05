@@ -114,7 +114,27 @@ secure_boot_on() {
 }
 
 # ── systemd ───────────────────────────────────────────────
-unit_active()  { systemctl is-active --quiet "$1" 2>/dev/null; }
+# В читающем вызове API (API_RO) состояния служб опрошены заранее, все разом
+# (_ua_prefetch): сводки спрашивают одни и те же службы по нескольку раз и в
+# подпроцессах $(…), где запомненное не возвращается, — а каждый systemctl на
+# слабом VPS стоит десятки миллисекунд
+declare -gA _UA_MEMO=()
+unit_active() {
+  if [[ -n "${API_RO:-}" && -n "${_UA_MEMO[$1]:-}" ]]; then [[ "${_UA_MEMO[$1]}" == active ]]; return; fi
+  systemctl is-active --quiet "$1" 2>/dev/null
+}
+_ua_prefetch() {  # → _UA_MEMO по службам awg2 (один systemctl)
+  local i units=() states=()
+  [[ -n "${API_RO:-}" ]] || return 0
+  (( ${#_UA_MEMO[@]} )) && return 0
+  units=("$BOT_UNIT" "$WEB_UNIT" "$XRAY_UNIT" "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$T2S_UNIT" "$EXITS_UNIT"
+         "$EXITS_HEALTH_UNIT" "$EXITS_HEALTH_TIMER" "$DNS_UNIT" "$DNS_SOCKET" "$WGOBF_UNIT" awg-warp-healthcheck.timer
+         awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$VKBLOCK_UNIT" "$RUBLOCK_UNIT" "$SMTPBLOCK_UNIT"
+         "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
+  mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
+  (( ${#states[@]} == ${#units[@]} )) || return 0
+  for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done
+}
 unit_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 
 # write_unit ИМЯ < содержимое — пишет /etc/systemd/system/ИМЯ и перечитывает.

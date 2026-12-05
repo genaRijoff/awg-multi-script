@@ -239,6 +239,22 @@ def setup(app: web.Application, user_of: UserOf) -> None:
         набор обзора разом и мимо кэша — сколько ждёт человек при открытии."""
         if _perf_lock.locked():
             return web.json_response({"error": "Замер уже идёт"}, status=409)
+        if body.get("mode") == "each":
+            # По одному: каждая команда — своим запуском, мимо пакета и кэша, —
+            # сколько стоит сама; самая долгая — под трассировкой: где в ней время
+            async with _perf_lock:
+                rows = []
+                for args in PERF_SET:
+                    s = time.monotonic()
+                    r = await api.direct(*args)
+                    rows.append({"cmd": api.perf_key(args), "ms": round((time.monotonic() - s) * 1000), "ok": r.ok, "args": args})
+                slow = max(rows, key=lambda x: x["ms"])
+                p = await api.direct("profile", *slow["args"], timeout=120)
+            for x in rows:
+                x.pop("args")
+            prof = dict(p.data, cmd=slow["cmd"]) if p.ok and isinstance(p.data, dict) else None
+            return web.json_response({"ok": True, "mode": "each", "rows": sorted(rows, key=lambda x: -x["ms"]),
+                                      "sum": sum(x["ms"] for x in rows), "prof": prof, "sys": _sysinfo()})
         async with _perf_lock:
             t0 = time.monotonic()
             await api.call("version", fresh=True)

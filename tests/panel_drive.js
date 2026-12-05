@@ -1654,6 +1654,8 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     await page.click("button:has-text('Замерить')");
     await page.waitForSelector("[data-name=perf-run] >> text=Один вызов awg2", { timeout: 60000 });
     await page.waitForSelector("[data-name=perf-run] >> text=tunnels status");
+    await page.click("button:has-text('По одному')");
+    await page.waitForSelector("[data-name=perf-prof] >> text=Где время у", { timeout: 90000 });
     await page.click("[data-name=perf-copy]");
     await shot("40a-perf");
     await nav("/diag", "text=Система");          // следующие шаги — с экрана диагностики

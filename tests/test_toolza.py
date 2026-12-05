@@ -1737,6 +1737,16 @@ r = api("batch", "status", "--", "client", "del", "t-001", env={"API_LOCK_WAIT":
 chk("api batch с записью — не мимо очереди (очередь занята — ждёт её, как запись)", r.get("rc") == 75, r)
 r = api("batch", "--", "--", env={"API_LOCK_WAIT": "1"})
 chk("api batch без команд — подсказка сразу, без очереди", r.get("ok") is False and "batch КОМАНДА" in r["error"], r)
+# Где время у команды: profile — под трассировкой, без аргументов в шагах; только чтение
+r = api("profile", "status", env={"API_LOCK_WAIT": "1"})
+pd = r.get("data") or {}
+fn = {f["fn"] for f in pd.get("funcs", [])}
+chk("api profile status: всё время, функции (с вложенными) и шаги — имя программы без аргументов",
+    r.get("ok") and pd.get("total", 0) > 0 and "_api_status" in fn and pd.get("steps")
+    and all(" " not in s["cmd"] and "/" not in s["cmd"] for s in pd["steps"]), r)
+r = api("profile", "client", "del", "t-001", env={"API_LOCK_WAIT": "1"})
+r2 = api("profile", "batch", "status", env={"API_LOCK_WAIT": "1"})
+chk("api profile: запись и пакет — отказ", r.get("rc") in (2, 75) and r2.get("ok") is False, [r, r2])
 r = api("batch", "status", "--", "client", "conf", "nobody", env={"API_LOCK_WAIT": "1"})
 d = r.get("data") or []
 chk("api batch: ошибка одной команды — в её ответе, остальные целы",
@@ -2529,6 +2539,17 @@ rc, out, _ = bash('update_channel_init; curl() { echo "curl $*" >> "$CALLS"; : >
                   ': > "$CALLS"; _update_download "$STATE_DIR/dl.sh"; echo "rc=$?"; cat "$CALLS"')
 chk("скачивание обновления вне терминала (задача бота и панели) — без шкалы curl «####»",
     "rc=0" in out and "curl -fL" in out and "--progress-bar" not in out and " -sS " in out, out)
+
+# Службы в читающем вызове — одним systemctl на все, дальше из памяти (и в подпроцессах)
+UA = ('systemctl() { echo "systemctl $*" >> "$CALLS"; if [[ $1 == is-active && $2 != --quiet ]]; then shift; '
+      'for u; do [[ $u == awg-bot.service ]] && echo active || echo inactive; done; fi; '
+      '[[ $1 == is-active && $3 == awg-bot.service ]]; }; : > "$CALLS"; ')
+rc, out, _ = bash(UA + 'API_RO=1 _ua_prefetch; API_RO=1; unit_active awg-bot.service && echo BOT; '
+                  'x=$(unit_active awg-xray.service || echo NOXRAY); echo "$x"; grep -c systemctl "$CALLS"')
+chk("службы в читающем вызове: один systemctl на все, ответы — из памяти, в том числе в $(…)",
+    out.split() == ["BOT", "NOXRAY", "1"], out)
+rc, out, _ = bash(UA + 'unit_active awg-bot.service && echo BOT; unit_active awg-bot.service && echo BOT; grep -c systemctl "$CALLS"')
+chk("вне читающего вызова — systemctl каждый раз (после изменений состояние свежее)", out.split() == ["BOT", "BOT", "2"], out)
 
 print("Мимикрия как у сервера")
 with open(conf, "w") as f:

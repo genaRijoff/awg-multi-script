@@ -83,6 +83,7 @@ _api_ts() {
 # ── Сводка ────────────────────────────────────────────────
 _api_status() {
   local n=0
+  _ua_prefetch
   os_detect
   # Адрес сервера — здесь, в этой оболочке: внутри $(…) ниже кэш public_ip_cached
   # не сохраняется, и без этого адрес узнавался дважды (ip и endpoint)
@@ -546,6 +547,7 @@ _api_tunnels() {
   local file name ip on
   case "${1:-}" in
     status|"")
+      _ua_prefetch
       { _kv warp "$(_api_tun warp_is_up "$WARP_CONF" "$USQUE_CONF")"
         _kv xray "$(_api_tun xray_is_up "$XRAY_CONF")"
         _kv tun2socks "$(_api_tun t2s_is_up "$T2S_CONF")"
@@ -1465,6 +1467,7 @@ _api_batch() {
   (( ${#BATCH_OFF[@]} )) || { _api_usage "batch КОМАНДА [аргументы] [-- КОМАНДА...]"; return; }
   _api_batch_readonly "$@" || { err "В пакете — только читающие команды"; return 2; }
   mktmp dir -d || return 1
+  _ua_prefetch                          # службы — один раз на все команды пакета
   for k in "${!BATCH_OFF[@]}"; do
     args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
     (
@@ -1482,12 +1485,39 @@ _api_batch() {
   py api-batch-env "${triples[@]}" > "$API_DATA"
 }
 
+# ── Где время у команды ───────────────────────────────────
+# awg2 api profile КОМАНДА... — та же читающая команда под трассировкой bash;
+# data: всё время, функции по времени (вместе с вложенными) и самые долгие
+# шаги — только имя программы и функция, без аргументов (там бывают адреса и
+# имена). Трассировка сама замедляет в 1,5–2 раза: важен порядок, не цифры
+_api_profile() {
+  local tr out rc t0
+  (( $# )) || { _api_usage "profile КОМАНДА [аргументы]"; return; }
+  [[ "$1" == profile || "$1" == batch ]] && { err "profile — одна команда"; return 2; }
+  _api_readonly "$@" || { err "profile — только читающие команды"; return 2; }
+  mktmp tr || return 1
+  mktmp out || return 1
+  t0=$EPOCHREALTIME
+  (
+    _TMP_PATHS=(); trap _cleanup_tmp EXIT
+    API_DATA="$out"
+    exec 9>"$tr" >/dev/null 2>&1
+    BASH_XTRACEFD=9
+    PS4='+${EPOCHREALTIME} ${FUNCNAME[*]}|'
+    set -x
+    api_dispatch "$@"
+  )
+  rc=$?
+  py trace-profile "$tr" "$t0" "$EPOCHREALTIME" "$rc" > "$API_DATA"
+}
+
 # ── Диспетчер ─────────────────────────────────────────────
 # Команды только для чтения идут мимо очереди: сводка не должна ждать,
 # пока задача собирает модуль.
 _api_readonly() {
   local a="${1:-}" b="${2:-}" c="${3:-}"
   [[ "$a" == batch ]] && { _api_batch_readonly "${@:2}"; return; }
+  [[ "$a" == profile ]] && { [[ "$b" != profile && "$b" != batch ]] && _api_readonly "${@:2}"; return; }
   # Разделы, где всё — чтение (задача job start сама идёт через замок, когда запустится)
   case "$a" in status|version|help|mimicry|log|job|diag) return 0 ;; esac
   # Дальше — точные команды по словам, а не маски по строке: лишнее слово в
@@ -1571,6 +1601,7 @@ api_dispatch() {
     log) _api_log "$@" ;;
     job) _api_job "$@" ;;
     batch) _api_batch "$@" ;;
+    profile) _api_profile "$@" ;;
     help)
       echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
       echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock rudirect amnezia country uninstall log job version"
@@ -1631,6 +1662,7 @@ api_main() {
     rudirect_watchdog || true
     tunfail_watchdog || true
     if _api_readonly "${API_ARGS[@]}"; then
+      API_RO=1
       api_dispatch "${API_ARGS[@]}" || rc=$?
     else
       _api_lock "${API_ARGS[*]}" || rc=$?

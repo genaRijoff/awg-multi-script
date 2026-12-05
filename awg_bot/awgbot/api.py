@@ -177,11 +177,16 @@ async def _call(args: tuple, stdin: str | bytes | None, timeout: float, env: dic
     return await asyncio.shield(task)
 
 
+async def direct(*args: Any, timeout: float = DEFAULT_TIMEOUT) -> Result:
+    """Один запуск awg2 — мимо кэша и пакета (замер «по одному»)."""
+    return await _run(*args, timeout=timeout, batch=False)
+
+
 async def _run(*args: Any, stdin: str | bytes | None = None,
-               timeout: float = DEFAULT_TIMEOUT, env: dict[str, str] | None = None) -> Result:
+               timeout: float = DEFAULT_TIMEOUT, env: dict[str, str] | None = None, batch: bool = True) -> Result:
     t0 = time.monotonic()
     try:
-        if stdin is None and not env and _batchable(args):
+        if batch and stdin is None and not env and _batchable(args):
             return await _batched(args, timeout)
         return await _run_proc(args, stdin, timeout, env)
     finally:

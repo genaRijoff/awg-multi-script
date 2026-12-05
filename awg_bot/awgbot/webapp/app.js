@@ -87,7 +87,7 @@ const ME_BODY = (() => { try { return { tz: Intl.DateTimeFormat().resolvedOption
 // Каждый запрос: сколько ждали всего и сколько из этого думал awg2 (заголовок
 // Server-Timing от бота); каждый экран: сколько до содержимого и до конца.
 // Только в памяти страницы, без имён клиентов и адресов
-const PERF = { req: [], nav: [], cur: null };
+const PERF = { req: [], nav: [], cur: null, each: null };
 const perfLabel = (path, body) => (path === "/api/call" && Array.isArray(body.args) ? body.args.slice(0, 2).join(" ") : path.replace(/^\/api\//, ""));
 function perfNote(path, body, ms, st) {
   if (/^\/api\/(job\/status|perf)/.test(path)) return;          // опросы задач и сам замер — не в счёт
@@ -5354,6 +5354,14 @@ function perfReport(d, run) {
     out.push(`Один вызов awg2: ${run.one} мс · обзор разом (${run.rows.length} вызовов, мимо кэша): ${run.wall} мс`);
     out.push("  " + run.rows.map((r) => `${r.cmd} ${r.ms}`).join(" · "));
   }
+  const ea = PERF.each;
+  if (ea) {
+    out.push(`По одному (сумма ${ea.sum} мс): ` + ea.rows.map((r) => `${r.cmd} ${r.ms}`).join(" · "));
+    if (ea.prof) {
+      out.push(`  ${ea.prof.cmd} по трассировке ${ea.prof.total} мс: ` + ea.prof.funcs.slice(0, 10).map((f) => `${f.fn} ${f.ms}`).join(" · "));
+      out.push("  шаги: " + ea.prof.steps.slice(0, 8).map((s) => `${s.cmd}@${s.fn} ${s.ms}`).join(" · "));
+    }
+  }
   if (PERF.nav.length) out.push("Экраны: " + PERF.nav.slice(0, 10).map((n) => `${n.what} ${n.first}/${n.full} мс (${n.calls})`).join(" · "));
   if ((d.stats || []).length) out.push("awg2 с запуска бота: " + d.stats.slice(0, 10).map((r) => `${r.cmd} ${r.n}×${r.avg} (макс ${r.max})`).join(" · "));
   return out.join("\n");
@@ -5372,6 +5380,21 @@ route(/^\/diag\/perf$/, async (ctx) => {
   const go2 = btn("▶️ Замерить", (b) => busy(b, async () => {
     run = (await post("/api/perf/run", {}, false, 200000)); drawRun(); haptic();
   }), "btn-primary btn-block");
+  // По одному: сколько стоит каждая команда сама и где время у самой долгой
+  const each = h("div", { "data-name": "perf-each" });
+  const drawEach = () => { const e = PERF.each; each.replaceChildren(...(e ? [
+    h("h2", {}, `По одному · всего ${msFmt(e.sum)}`),
+    h("div", { class: "card" }, e.rows.map((r) => kv(r.cmd, r.ok ? msSpan(r.ms) : h("span", { class: "muted" }, msFmt(r.ms) + " · ошибка")))),
+    e.prof ? h("div", { class: "card", "data-name": "perf-prof" },
+      h("b", {}, `Где время у ${e.prof.cmd}`),
+      h("div", { class: "muted small", style: "margin:4px 0 6px" }, "По трассировке: она сама замедляет в 1,5–2 раза, важен порядок. Функции — вместе с тем, что они вызывают."),
+      e.prof.funcs.slice(0, 10).map((f) => kv(f.fn, msSpan(f.ms))),
+      h("div", { class: "muted small", style: "margin:8px 0 4px" }, "Самые долгие шаги"),
+      e.prof.steps.slice(0, 8).map((s) => kv(`${s.cmd} · ${s.fn}`, msSpan(s.ms)))) : null] : [])); };
+  drawEach();
+  const go3 = btn("🔬 По одному", (b) => busy(b, async () => {
+    PERF.each = await post("/api/perf/run", { mode: "each" }, false, 300000); drawEach(); haptic();
+  }), "btn-block");
   const mins = Math.floor((s.up || 0) / 60);
   ctx.put(title("⚡ Скорость панели"),
     h("div", { class: "muted small", style: "margin:0 4px 6px" }, "Сколько думает сервер и сколько ждёт экран. «Замерить» вызывает то же, что обзор при открытии, разом и мимо кэша."),
@@ -5380,7 +5403,7 @@ route(/^\/diag\/perf$/, async (ctx) => {
       kv("Нагрузка за 1 / 5 / 15 мин", (s.load || []).join(" / ") || "?"),
       kv("Память свободно / всего", s.mem_total ? `${s.mem_free} / ${s.mem_total} МБ` : "?"),
       kv("Бот работает", mins >= 60 ? `${Math.floor(mins / 60)} ч ${mins % 60} мин` : `${mins} мин`)),
-    res, go2,
+    res, go2, each, go3,
     h("h2", {}, "Экраны на этом устройстве"),
     PERF.nav.length ? h("div", { class: "card", "data-name": "perf-nav" }, PERF.nav.map((n) =>
       kv(`${n.what}${n.snap ? " · снимок" : ""}`, h("span", {}, msSpan(n.first), h("span", { class: "muted" }, ` · всё ${msFmt(n.full)} · ${n.calls} запр.`)))))

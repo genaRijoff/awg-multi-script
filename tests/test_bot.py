@@ -2074,6 +2074,12 @@ async def run():
         chk("панель: /api/perf — ядра, нагрузка, память и вызовы awg2 с запуска (без имён клиентов)",
             st == 200 and sysi.get("cpus", 0) >= 1 and len(sysi.get("load", [])) == 3 and sysi.get("mem_total", 0) > 0
             and any(r["cmd"] == "clients list" and r["n"] >= 1 for r in body.get("stats", [])), [st, sysi, body.get("stats", [])[:3]])
+        st, body = await api_("/api/perf/run", {"mode": "each"})
+        pr = body.get("prof") or {}
+        chk("панель: «По одному» — каждая команда своим запуском (по убыванию), самая долгая — с разбором",
+            st == 200 and len(body.get("rows", [])) == 8 and body["rows"][0]["ms"] >= body["rows"][-1]["ms"]
+            and body.get("sum", 0) >= body["rows"][0]["ms"] and pr.get("cmd") == body["rows"][0]["cmd"]
+            and pr.get("funcs") and pr.get("steps"), body)
         st, body = await api_("/api/perf/run", {})
         chk("панель: «Замерить» — один вызов awg2 и набор обзора разом, мимо кэша",
             st == 200 and body.get("one", 0) > 0 and body.get("wall", 0) > 0 and len(body.get("rows", [])) == 8

@@ -3665,6 +3665,38 @@ def cmd_api_envelope(rc, data_file, log_file):
     print(json.dumps(_api_envelope(rc, data_file, log_file), ensure_ascii=False))
 
 
+def cmd_trace_profile(path, t0, t1, rc):
+    """Трассировка bash (PS4 «+ВРЕМЯ СТЕК_ФУНКЦИЙ|команда») → где время:
+    функции — с вложенными, шаги — имя программы без аргументов."""
+    ev = []
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                m = re.match(r"^\++(\d+\.\d+) ([^|]*)\|(.*)$", line.rstrip("\n"))
+                if m:
+                    ev.append((float(m.group(1)), m.group(2).split(), m.group(3)))
+    except OSError:
+        pass
+    ev.sort(key=lambda e: e[0])
+    end = float(t1)
+    incl, steps = {}, {}
+    for i, (t, stack, cmd) in enumerate(ev):
+        d = ((ev[i + 1][0] if i + 1 < len(ev) else end) - t) * 1000
+        for fn in set(stack):
+            if fn not in ("main", "api_dispatch", "source"):
+                incl[fn] = incl.get(fn, 0.0) + d
+        word = (cmd.split() or [""])[0].strip("'\"")
+        if not re.fullmatch(r"[\w.:-]{1,40}", word) or "=" in word:
+            word = "…"
+        key = (word, stack[0] if stack else "")
+        steps[key] = steps.get(key, 0.0) + d
+    funcs = sorted(incl.items(), key=lambda x: -x[1])[:14]
+    top = sorted(steps.items(), key=lambda x: -x[1])[:10]
+    print(json.dumps({"total": round((end - float(t0)) * 1000), "rc": int(rc), "n": len(ev),
+                      "funcs": [{"fn": fn, "ms": round(ms)} for fn, ms in funcs],
+                      "steps": [{"cmd": w, "fn": fn, "ms": round(ms)} for (w, fn), ms in top]}, ensure_ascii=False))
+
+
 def cmd_api_batch_env(*triples):
     """Ответы команд пакета (код, файл данных, файл журнала)... → список."""
     print(json.dumps([_api_envelope(*triples[i:i + 3]) for i in range(0, len(triples) - 2, 3)], ensure_ascii=False))
@@ -4282,7 +4314,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
-    "api-batch-env": cmd_api_batch_env, "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
+    "api-batch-env": cmd_api_batch_env, "trace-profile": cmd_trace_profile, "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():
