@@ -5835,10 +5835,11 @@ function wgobfInstall(ctx, d) {
 }
 
 route(/^\/wgobf$/, async (ctx) => {
-  const r = await callR(["wgobf", "status"]);
+  // Разом — бот отправит оба одним запуском awg2 (без обфускатора клиентов просто нет)
+  const [r, list] = await Promise.all([callR(["wgobf", "status"]), call("wgobf", "clients").catch(() => [])]);
   const d = r.data || {};
   if (!d.installed) return wgobfInstall(ctx, d);
-  const rows = (await call("wgobf", "clients")) || [];
+  const rows = list || [];
   const online = rows.filter(wgobfOnline).length;
   const mask = (v) => quick(null, "Маскировка " + v, ["wgobf", "masking", v]);
   const route = d.route || "direct", rk = wgobfSplit(route)[0], idle = wgobfIdle(route, d);

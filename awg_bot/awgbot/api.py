@@ -209,7 +209,8 @@ BATCH_MAX = 12
 # Только то, что и awg2 считает чтением (иначе он откажет пакету — тогда по одному).
 # warp status — тоже: ответ Cloudflare он помнит 2 минуты, а экран «Туннели» ждёт
 # его вместе с остальными; отдельный запуск awg2 на одном ядре — лишние 0,3 с
-BATCHABLE = CACHED | {("log",), ("traffic", "now"), ("wgobf", "clients"), ("diag", "status"), ("tunnels", "clients")}
+BATCHABLE = CACHED | {("log",), ("traffic", "now"), ("wgobf", "clients"), ("diag", "status"), ("tunnels", "clients"),
+                      ("amnezia", "status")}
 _batch_q: list[tuple[tuple, float, "asyncio.Future[Result]"]] = []
 _batch_timer: "asyncio.TimerHandle | None" = None
 _batch_on = True                    # awg2 знает batch; ответ «Неизвестная команда» — выключается до перезапуска бота
