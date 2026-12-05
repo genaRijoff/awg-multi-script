@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.80"
+VERSION="v1.2.81"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -359,25 +359,25 @@ py() {
 }
 cps() { python3 /dev/fd/3 "$@" 3<<< "$_CPS_GENERATOR"; }
 
-# Вывод py с диска, пока не поменялись файлы, от которых он зависит: на слабом
-# сервере Python запускается долго, а статусы на каждом открытии спрашивают
-# одно и то же. Кэш лежит рядом с модулем помощника и уходит вместе с ним при
-# смене версии. По файлам — только в читающем вызове API (API_RO): то, что
-# пишет, читает как раньше. Без файлов — вывод постоянный (таблицы помощника).
-#   pyc ИМЯ "ФАЙЛ..." АРГУМЕНТЫ_PY...
-pyc() {
+# Вывод команды с диска, пока не поменялись файлы, от которых он зависит: на
+# слабом сервере Python (помощник, ufw) запускается долго, а статусы на каждом
+# открытии спрашивают одно и то же. Кэш лежит рядом с модулем помощника и уходит
+# вместе с ним при смене версии. По файлам — только в читающем вызове API
+# (API_RO): то, что пишет, читает как раньше. Без файлов — вывод постоянный.
+#   fcache ИМЯ "ФАЙЛ..." КОМАНДА...      pyc ИМЯ "ФАЙЛ..." АРГУМЕНТЫ_PY...
+fcache() {
   local c="$1" fl=() key="" l=() out rc t
   read -ra fl <<< "$2"; shift 2
   if (( ${#fl[@]} )); then
     [[ -n "${API_RO:-}" ]] && key=$(stat -L --printf '%n:%y:%z:%s:%i;' "${fl[@]}" 2>/dev/null)
   else key=-; fi
-  if [[ -z "$key" ]] || ! declare -F _py_mod >/dev/null || ! _py_mod; then py "$@"; return; fi
+  if [[ -z "$key" ]] || ! declare -F _py_mod >/dev/null || ! _py_mod; then "$@"; return; fi
   c="$_PY_MOD/$c.cache"
   if mapfile -t l 2>/dev/null < "$c" && [[ "${l[0]:-}" == "$key" ]]; then
     (( ${#l[@]} < 2 )) || printf '%s\n' "${l[@]:1}"
     return 0
   fi
-  out=$(py "$@"); rc=$?
+  out=$("$@"); rc=$?
   if (( rc == 0 )); then        # команды пакета — подоболочки с общим $$
     t="$c.${BASHPID:-$$}"
     if { printf '%s\n' "$key"; [[ -z "$out" ]] || printf '%s\n' "$out"; } > "$t" 2>/dev/null; then
@@ -387,6 +387,7 @@ pyc() {
   [[ -z "$out" ]] || printf '%s\n' "$out"
   return "$rc"
 }
+pyc() { local c="$1" f="$2"; shift 2; fcache "$c" "$f" py "$@"; }
 
 # Самостоятельный служебный скрипт из функций и переменных awg2.
 # Нужен для всего, что systemd вызывает без awg2: при загрузке, из таймеров
@@ -867,13 +868,15 @@ unit_active() {
 # Читающий вызов: что сводки спрашивают по многу раз — один раз заранее, в этой
 # оболочке (подпроцессы $(…) получают готовое). Только нужное команде:
 # units — службы, markers — метки awg0.conf, kernel — ядро и модуль,
-# clients — имена и адреса клиентов
-_api_ro_prefetch() {  # units|markers|kernel|clients...
+# clients — имена и адреса клиентов, wgobf — настройки обфускатора и службы
+# его профилей (после units)
+_api_ro_prefetch() {  # units|markers|kernel|clients|wgobf...
   local w
   [[ -n "${API_RO:-}" ]] || return 0
   for w in "$@"; do
     case "$w" in
       units) _ua_prefetch ;; markers) _conf_markers_load ;; kernel) _kfacts_load ;; clients) _cni_load ;;
+      wgobf) _wgobf_prefetch ;;
     esac
   done
   return 0
@@ -887,6 +890,13 @@ _ua_prefetch() {  # → _UA_MEMO по службам awg2 (один systemctl)
          "$EXITS_HEALTH_UNIT" "$EXITS_HEALTH_TIMER" "$DNS_UNIT" "$DNS_SOCKET" "$WGOBF_UNIT" awg-warp-healthcheck.timer
          awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$VKBLOCK_UNIT" "$RUBLOCK_UNIT" "$SMTPBLOCK_UNIT"
          "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
+  mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
+  (( ${#states[@]} == ${#units[@]} )) || return 0
+  for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done
+}
+_ua_more() {  # служба... → в _UA_MEMO одним systemctl (службы профилей обфускатора)
+  local i states=() units=("$@")
+  [[ -n "${API_RO:-}" ]] && (( ${#units[@]} )) || return 0
   mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
   (( ${#states[@]} == ${#units[@]} )) || return 0
   for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done
@@ -1012,7 +1022,15 @@ ufw_port_state() {  # порт/протокол, как пишет ufw status: 5
   if grep -qE "^$1[[:space:]]+ALLOW" <<< "$out"; then echo open; else echo closed; fi
 }
 
-ufw_status_text() { command -v ufw &>/dev/null && LC_ALL=C ufw status 2>/dev/null; return 0; }
+# В читающем вызове API — с диска, пока те же настройки и правила UFW: их ufw
+# status и показывает (включён ли — ENABLED в ufw.conf, правила — user*.rules)
+UFW_FILES="/etc/ufw/ufw.conf /etc/ufw/user.rules /etc/ufw/user6.rules /etc/default/ufw"
+ufw_status_text() {
+  command -v ufw &>/dev/null || return 0
+  fcache ufw "$UFW_FILES" _ufw_status 2>/dev/null
+  return 0
+}
+_ufw_status() { LC_ALL=C ufw status; }
 
 # Открыть порт службы с сообщением; UFW выключен — молча ничего.
 ufw_open() {  # порт/протокол комментарий
@@ -10087,7 +10105,36 @@ do_exits_menu() {
 # через любой профиль, смена профиля старый комплект не ломает.
 
 wgobf_installed() { [[ -f "$WGOBF_STATE" && -f "$WGOBF_WG_CONF" ]]; }
-wgobf_get() { sed -n "s/^$1=//p" "$WGOBF_STATE" 2>/dev/null | head -1; }
+# Читающий вызов API (API_RO): настройки — из памяти, state читается раз на
+# вызов. Статус спрашивал их по сотне раз — и каждый раз это sed и head
+wgobf_get() {
+  if [[ -n "${API_RO:-}" ]]; then
+    [[ "${_WGS_ON:-0}" == 1 ]] || _wgobf_state_load
+    [[ -n "$1" && -n "${_WGS[$1]+x}" ]] && printf '%s\n' "${_WGS[$1]}"
+    return 0
+  fi
+  sed -n "s/^$1=//p" "$WGOBF_STATE" 2>/dev/null | head -1
+}
+_WGS_ON=0
+declare -gA _WGS=()
+_wgobf_state_load() {  # как wgobf_get: у повторного ключа — первое значение
+  local l k
+  _WGS=(); _WGS_ON=1
+  [[ -r "$WGOBF_STATE" ]] || return 0
+  while IFS= read -r l || [[ -n "$l" ]]; do
+    [[ "$l" == *=* ]] || continue
+    k=${l%%=*}
+    [[ -n "$k" && -z "${_WGS[$k]+x}" ]] && _WGS[$k]=${l#*=}
+  done < "$WGOBF_STATE"
+  return 0
+}
+# Для статуса: настройки в память этой оболочки, службы профилей — одним systemctl
+_wgobf_prefetch() {
+  local p units=()
+  _wgobf_state_load
+  while IFS= read -r p; do units+=("$(_wgobf_preset_unit "$p")"); done < <(wgobf_presets)
+  _ua_more "${units[@]}"
+}
 
 wgobf_set() {
   mkdir -p "$WGOBF_DIR" && chmod 700 "$WGOBF_DIR"
@@ -10195,6 +10242,17 @@ wgobf_owns_port() {
 
 wgobf_clients() { sed -n 's/^# client=//p' "$WGOBF_WG_CONF" 2>/dev/null || true; }
 wgobf_bin_version() { "$WGOBF_BIN" --help 2>&1 | grep -oE 'Obfuscator v[0-9.]+' | head -1 | awk '{print $2}' || true; }
+# Для статуса: в читающем вызове — запомненная до смены бинаря (установка
+# сверяет настоящую)
+_wgobf_bin_version_ro() {
+  local key k v cache="$STATE_DIR/wgobf_ver"
+  [[ -n "${API_RO:-}" ]] || { wgobf_bin_version; return 0; }
+  key=$(stat -c '%Y:%s:%i' "$WGOBF_BIN" 2>/dev/null) || return 0
+  if read -r k v 2>/dev/null < "$cache" && [[ "$k" == "$key" && -n "$v" ]]; then echo "$v"; return 0; fi
+  v=$(wgobf_bin_version)
+  [[ -n "$v" ]] && mkdir -p "$STATE_DIR" && echo "$key $v" > "$cache" 2>/dev/null
+  echo "$v"
+}
 # Форк собран из закреплённого коммита — метка рядом с программой
 wgobf_ph_ready() { [[ -x "$WGOBF_PH_BIN" && "$(cat "$WGOBF_PH_BIN.commit" 2>/dev/null)" == "$WGOBF_PH_COMMIT" ]]; }
 wgobf_running() { unit_active "$WGOBF_UNIT" && ip link show "$WGOBF_IF" &>/dev/null; }
@@ -10915,18 +10973,52 @@ _wgobf_route_file() {  # warp|xray|exits → список
 }
 
 wgobf_client_ip() {  # ИМЯ → IPv4 без /32 (с IPv6 в строке AllowedIPs — через запятую)
-  local a
-  a=$(_wgobf_peer_allowed "$1")
-  a="${a%%,*}"; a="${a%%[[:space:]]*}"
-  echo "${a%/32}"
+  _wgobf_ips "$(_wgobf_peer_allowed "$1")"; echo "$_WIP4"
 }
 
 wgobf_client_ip6() {  # ИМЯ → IPv6 без /128, если есть
-  local a
-  a=$(_wgobf_peer_allowed "$1")
+  _wgobf_ips "$(_wgobf_peer_allowed "$1")"; [[ -z "$_WIP6" ]] || echo "$_WIP6"
+}
+
+# Строка AllowedIPs → _WIP4 (IPv4 без /32) и _WIP6 (IPv6 без /128 или пусто)
+_wgobf_ips() {
+  local a="$1" b
+  b="${a%%,*}"; b="${b%%[[:space:]]*}"; _WIP4="${b%/32}"; _WIP6=""
   [[ "$a" == *,* ]] || return 0
-  a="${a#*,}"; a="${a//[[:space:]]/}"; a="${a%%,*}"
-  [[ "$a" == *:* ]] && echo "${a%/128}"
+  b="${a#*,}"; b="${b//[[:space:]]/}"; b="${b%%,*}"
+  [[ "$b" == *:* ]] && _WIP6="${b%/128}"
+  return 0
+}
+
+# Для списка клиентов — всё одним проходом, без программ на клиента:
+# _WPP / _WPA — ключ и AllowedIPs по имени (как wgobf_client_pub и
+# _wgobf_peer_allowed: первый блок с «# client=имя»), _WRT — маршрут по
+# адресу (как wgobf_route_of: warp, затем xray, затем exits; первая строка)
+_wgobf_peers_load() {
+  local n p a
+  declare -gA _WPP=() _WPA=()
+  while IFS=$'\x1f' read -r n p a; do   # не табуляция: пустой ключ схлопнул бы поля
+    [[ -n "$n" && -z "${_WPP[$n]+x}" ]] || continue
+    _WPP[$n]=$p; _WPA[$n]=$a
+  done < <(awk '/^# client=/ {n = substr($0, 10); c = (n in seen) ? "" : n; if (c != "") {seen[n] = 1; o[++k] = n}; next}
+      /^\[/ {c = ""; next}
+      c != "" && !(c in gp) && /^PublicKey[ \t]*=/ {s = $0; sub(/^PublicKey[ \t]*=[ \t]*/, "", s); p[c] = s; gp[c] = 1}
+      c != "" && !(c in ga) && /^AllowedIPs[ \t]*=/ {s = $0; sub(/^AllowedIPs[ \t]*=[ \t]*/, "", s); a[c] = s; ga[c] = 1}
+      END {for (i = 1; i <= k; i++) printf "%s\037%s\037%s\n", o[i], p[o[i]], a[o[i]]}' "$WGOBF_WG_CONF" 2>/dev/null)
+  return 0
+}
+_wgobf_routes_load() {
+  local k f line ip
+  declare -gA _WRT=()
+  for k in warp xray exits; do
+    case "$k" in warp) f="$WARP_PEERS.wgobf" ;; xray) f="$XRAY_PEERS.wgobf" ;; *) f="$EXITS_PEERS.wgobf" ;; esac
+    [[ -r "$f" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      ip=${line%%|*}
+      [[ -n "$ip" && -z "${_WRT[$ip]+x}" ]] || continue
+      if [[ "$line" == *"|"* ]]; then _WRT[$ip]="$k:${line#*|}"; else _WRT[$ip]=$k; fi
+    done < "$f"
+  done
   return 0
 }
 
@@ -11292,6 +11384,26 @@ _wgobf_preset_clients() {  # профиль
   local name
   while IFS= read -r name; do
     [[ -n "$name" && "$(wgobf_client_preset "$name")" == "$1" ]] && echo "$name"
+  done < <(wgobf_clients)
+  return 0
+}
+
+# Профили всех клиентов одним проходом: _WCP[имя] — как wgobf_client_preset,
+# _WPC[профиль] — сколько клиентов (статус считал по проходу на профиль)
+_wgobf_client_presets() {
+  local name p
+  local -A ok=([main]=1)
+  declare -gA _WCP=() _WPC=()
+  [[ -z "${API_RO:-}" || "${_WGS_ON:-0}" == 1 ]] || _wgobf_state_load
+  while IFS= read -r p; do ok[$p]=1; done < <(wgobf_presets)
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    p=""
+    if [[ "$name" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+      if [[ -n "${API_RO:-}" && "${_WGS_ON:-0}" == 1 ]]; then p=${_WGS[C_$name]:-}; else p=$(wgobf_get "C_$name"); fi
+    fi
+    [[ -n "$p" && -n "${ok[$p]:-}" ]] || p=main
+    _WCP[$name]=$p; _WPC[$p]=$(( ${_WPC[$p]:-0} + 1 ))
   done < <(wgobf_clients)
   return 0
 }
@@ -11757,7 +11869,7 @@ wgobf_status() {  # [состояние порта в UFW и вывод ufw stat
   if ip link show "$WGOBF_IF" &>/dev/null; then s="${G}● поднят${N}"; else s="${R}○ лежит${N}"; fi
   echo -e "  $WGOBF_IF         : $s"
   if unit_active "$WGOBF_UNIT"; then s="${G}● работает${N}"; else s="${R}○ не работает${N}"; fi
-  echo -e "  wg-obfuscator  : $s ${D}($(wgobf_bin_version))${N}"
+  echo -e "  wg-obfuscator  : $s ${D}($(_wgobf_bin_version_ro))${N}"
   echo -e "  Вход           : ${W}$(wgobf_get ENDPOINT):$(wgobf_get PORT)/udp${N}"
   _wgobf_preset main
   echo -e "  Маскировка     : ${W}$PP_MASK${N} ${D}(у клиентов; сервер понимает любую), max-dummy $PP_DUMMY, idle-timeout $PP_IDLE${N}"
@@ -11767,6 +11879,7 @@ wgobf_status() {  # [состояние порта в UFW и вывод ufw stat
   else echo -e "  IPv6 в туннеле : нет"; fi
   echo -e "  Клиентов       : $(wgobf_clients | grep -c . || true)"
   [[ -n "$u" ]] || u=$(ufw_port_state "$(wgobf_get PORT)/udp" "$uout")
+  _wgobf_client_presets
   case "$u" in
     open) echo -e "  UFW            : ${G}● порт открыт${N}" ;;
     closed) echo -e "  UFW            : ${R}▲ порт $(wgobf_get PORT)/udp закрыт${N} ${D}— Сервер → Проверить и починить${N}" ;;
@@ -11777,7 +11890,7 @@ wgobf_status() {  # [состояние порта в UFW и вывод ufw stat
     port="$PP_PORT/udp"
     [[ "$(ufw_port_state "$port" "$uout")" == closed ]] && port+=" ${R}закрыт в UFW${N}"
     echo -e "  Профиль $p: $s ${W}$port${N} $PP_MASK$( (( PP_EOBFB )) && echo ", obfuscate-bytes $PP_EOBFB")" \
-      "${D}— клиентов: $(_wgobf_preset_clients "$p" | grep -c . || true)${N}"
+      "${D}— клиентов: ${_WPC[$p]:-0}${N}"
   done < <(wgobf_presets)
   return 0
 }
@@ -18279,7 +18392,9 @@ _api_wgobf() {
   shift || true
   case "$a" in
     status)
-      # ufw медленный (Python) — один вызов на все порты
+      # Настройки и службы профилей — раз на вызов; ufw медленный (Python) — один
+      # вызов на все порты (и с диска, пока правила те же)
+      _api_ro_prefetch units wgobf
       wgobf_installed && { uout=$(ufw_status_text); u=$(ufw_port_state "$(wgobf_get PORT)/udp" "$uout"); }
       { _kv installed:b "$(_b wgobf_installed)"; _kv running:b "$(_b wgobf_running)"
         _kv version "$WGOBF_VERSION"
@@ -18321,16 +18436,30 @@ _api_wgobf() {
     ipv6) wgobf_ipv6 "${1:-}" ;;
     clients)
       wgobf_installed || { echo '[]' > "$API_DATA"; return 0; }
-      dump=$(wg show "$WGOBF_IF" dump 2>/dev/null | tail -n +2 || true); now=$(date +%s)
+      # Конфиг, маршруты, профили и счётчики WireGuard — по разу на весь список,
+      # дальше без программ на клиента (было по десятку awk и grep на каждого)
+      local -A hsm=() rxm=() txm=()
+      local route preset ip6 k
+      _wgobf_peers_load; _wgobf_routes_load; _wgobf_client_presets
+      now=${EPOCHSECONDS:-$(date +%s)}
+      while IFS=$' \t' read -r k _ _ _ hs rx tx _; do
+        [[ -n "$k" && -z "${hsm[$k]+x}" ]] || continue
+        hsm[$k]=$hs; rxm[$k]=$rx; txm[$k]=$tx
+      done < <(wg show "$WGOBF_IF" dump 2>/dev/null | tail -n +2 || true)
       while IFS= read -r name; do
-        pub=$(wgobf_client_pub "$name"); ip=$(wgobf_client_ip "$name")
+        if [[ -n "$name" ]]; then
+          pub=${_WPP[$name]:-}; _wgobf_ips "${_WPA[$name]:-}"; ip=$_WIP4; ip6=$_WIP6; preset=${_WCP[$name]:-main}
+        else
+          pub=$(wgobf_client_pub "$name"); ip=$(wgobf_client_ip "$name"); ip6=$(wgobf_client_ip6 "$name")
+          preset=$(wgobf_client_preset "$name")
+        fi
+        if [[ -n "$ip" ]]; then route=${_WRT[$ip]:-direct}; else route=$(wgobf_route_of "$ip"); fi
         # Рукопожатие и трафик с подъёма wgobf0 (счётчики WireGuard)
         hs="" rx="" tx=""          # у нового клиента строки в dump нет: прошлый не тянется
-        read -r hs rx tx < <(awk -v k="$pub" '$1 == k {print $5, $6, $7; exit}' <<< "$dump") || true
+        [[ -n "$pub" ]] && { hs=${hsm[$pub]:-}; rx=${rxm[$pub]:-}; tx=${txm[$pub]:-}; }
         [[ "${hs:-}" =~ ^[0-9]+$ ]] && (( hs > 0 )) && hs=$((now - hs)) || hs=""
         [[ "${rx:-}" =~ ^[0-9]+$ ]] || rx=0; [[ "${tx:-}" =~ ^[0-9]+$ ]] || tx=0
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ip" "$hs" "$rx" "$tx" "$(wgobf_route_of "$ip")" \
-          "$(wgobf_client_preset "$name")" "$pub" "$(wgobf_client_ip6 "$name")"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ip" "$hs" "$rx" "$tx" "$route" "$preset" "$pub" "$ip6"
       done < <(wgobf_clients) | api_rows name ip ago:n rx:n tx:n route preset pub ip6 ;;
     route) wgobf_route_set "${1:-}" "${2:-}" ;;
     rename)
@@ -18367,11 +18496,12 @@ _api_wgobf() {
 # max-dummy, idle, движок, служба работает, клиентов, порт в UFW (off|open|closed)
 _api_wgobf_presets() {  # вывод ufw status
   local p u
+  _wgobf_client_presets
   for p in main $(wgobf_presets); do
     _wgobf_preset "$p" || continue
     if [[ "$p" == main ]]; then u="$WGOBF_UNIT"; else u=$(_wgobf_preset_unit "$p"); fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$PP_PORT" "$PP_MASK" "$PP_EOBFB" "$PP_DUMMY" "$PP_IDLE" \
-      "$(_wgobf_engine "$PP_MASK" "$PP_OBFB")" "$(_b unit_active "$u")" "$(_wgobf_preset_clients "$p" | grep -c . || true)" \
+      "$(_wgobf_engine "$PP_MASK" "$PP_OBFB")" "$(_b unit_active "$u")" "${_WPC[$p]:-0}" \
       "$(ufw_port_state "$PP_PORT/udp" "${1:-}")"
   done
 }
@@ -18830,6 +18960,7 @@ _api_batch() {
     && need+=(units)
   [[ "$all" == *" xray status "* || "$all" == *" warp status "* ]] && need+=(clients)
   [[ "$all" == *" status "* && "$all" == *" server info "* ]] && need+=(kernel)
+  [[ "$all" == *" wgobf "* ]] && need+=(wgobf)
   _api_ro_prefetch "${need[@]}"
   for k in "${!BATCH_OFF[@]}"; do
     args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
@@ -25413,5 +25544,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=20380cb8b7aff0dd
+_BUILD_SUM=3843dfc03c065c05
 main "$@"
