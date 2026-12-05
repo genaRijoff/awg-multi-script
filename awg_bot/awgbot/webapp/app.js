@@ -2476,10 +2476,43 @@ function homeExtraLoad() {
   return x;
 }
 
+// Снимок обзора на устройстве: Mini App каждый раз открывается заново, и обзор
+// ждал свежие сводки секунды. Теперь при открытии он сразу рисуется из прошлой
+// сводки (не старше 30 минут), а свежая подменяет её, когда придёт. Только
+// сводки — без ключей и конфигов, только в этом браузере; выход из веб-панели
+// его стирает
+const HOME_SNAP = "awg-home-snap", HOME_SNAP_MAX = 30 * 60 * 1000;
+let homeSnapUsed = false;
+function homeSnapGet() {
+  try {
+    const s = JSON.parse(localStorage.getItem(HOME_SNAP) || "null");
+    return s && Date.now() - s.at < HOME_SNAP_MAX && Array.isArray(s.main) && s.main[1] ? s : null;
+  } catch (_) { return null; }
+}
+function homeSnapSave(main, extra) {
+  try { localStorage.setItem(HOME_SNAP, JSON.stringify({ at: Date.now(), main, extra })); } catch (_) { /* нет места или запрещено — без снимка */ }
+}
+const homeSnapDrop = () => { try { localStorage.removeItem(HOME_SNAP); } catch (_) { /* нечего стирать */ } };
+
 route(/^\/$/, async (ctx) => {
   const gen = chanGen;
-  const redraw = homeRedraw;
+  let redraw = homeRedraw;
   homeRedraw = null;
+  // Первое открытие обзора на этой странице: свежего ещё нет, а снимок есть —
+  // сразу он, свежие сводки грузятся следом и перерисовывают экран
+  if (!redraw && !homeSnapUsed) {
+    homeSnapUsed = true;
+    const snap = homeSnapGet();
+    if (snap) {
+      const ex = homeExtraLoad();
+      let clE = null;
+      Promise.all([post("/api/me", ME_BODY), post("/api/status"), post("/api/clients").catch((e) => { clE = e; return null; })])
+        .then((main) => { if (curPath() === "/") { homeRedraw = { ex, main, clErr: clE }; render(); } })
+        .catch((e) => { if (curPath() === "/") toast("⚠️ Обзор не обновился: " + e.message, 5000); });
+      redraw = { ex: { v: snap.extra || [null, null, null], p: ex.p }, main: snap.main, clErr: null, stale: true };
+    }
+  }
+  const stale = !!(redraw && redraw.stale);
   let clErr = redraw ? redraw.clErr : null;
   const ex = redraw ? redraw.ex : homeExtraLoad();
   const [me, d, cl] = redraw ? redraw.main
@@ -2489,7 +2522,9 @@ route(/^\/$/, async (ctx) => {
   const [traffic, evlog, wob] = extra || [null, null, null];
   S.me = me;
   setStatus(d, gen);
-  if (cl) { S.clients = cl; if (!S.sort) S.sort = cl.sort || "activity"; }
+  // Клиенты из снимка — только для этого экрана: остальные берут свежих
+  if (cl && !stale) { S.clients = cl; if (!S.sort) S.sort = cl.sort || "activity"; }
+  if (!stale && d) homeSnapSave([me, d, cl], extra);
   drawTop();
   const s = d.server || {}, comp = d.components || {}, rows = (cl && cl.rows) || [], r = (cl && cl.route) || {};
   const mdl = exitsModel(rows, r), alerts = homeAlerts(d);
@@ -2507,7 +2542,7 @@ route(/^\/$/, async (ctx) => {
   for (const c of rows) c.online = liveOnline(c, S.live);
   const now = new Date();
   const eyebrow = now.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" }) + " · "
-    + now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    + now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) + (stale ? " · обновляю…" : "");
   const online = rows.filter((c) => c.online).length, byLimit = rows.filter((c) => c.blocked && c.blocked_by === "traffic").length;
   const byExp = rows.filter((c) => c.blocked && c.blocked_by === "expire").length;
   const byMeta = rows.filter((c) => c.blocked && c.blocked_by === "meta").length;
@@ -6394,6 +6429,7 @@ function showLogin(err = "") {
 }
 
 async function logout() {
+  homeSnapDrop();
   try { await post("/api/logout"); } catch (_) { /* уже вышли */ }
   showLogin();
 }

@@ -1426,11 +1426,68 @@ _api_job() {
   esac
 }
 
+# ── Пакет ─────────────────────────────────────────────────
+# Несколько читающих команд за один запуск: awg2 api batch КОМАНДА -- КОМАНДА...
+# Запуск awg2 (разбор скрипта, обслуживание, Python для ответа) дороже самих
+# сводок: на одноядерном VPS обзор из 8 отдельных вызовов ждал 4,6 с, из них
+# 3,4 с — запуски. В пакете это раз на всех; команды идут параллельно, каждая
+# в своей копии процесса — со своими данными, журналом и временными файлами.
+# data — список ответов в том же виде, что у отдельных вызовов.
+# Команды пакета — подряд в BATCH_ARGS, k-я — с BATCH_OFF[k], BATCH_LEN[k] слов
+BATCH_ARGS=() BATCH_OFF=() BATCH_LEN=()
+_api_batch_cmds() {
+  local a i=0 start=0
+  BATCH_ARGS=() BATCH_OFF=() BATCH_LEN=()
+  for a in "$@" --; do
+    if [[ "$a" == -- ]]; then
+      (( i > start )) && { BATCH_OFF+=("$start"); BATCH_LEN+=("$(( i - start ))"); }
+      start=$i
+    else
+      BATCH_ARGS+=("$a"); i=$(( i + 1 ))
+    fi
+  done
+}
+
+_api_batch_readonly() {  # пакет — без очереди, только если в нём одно чтение
+  local k args=()
+  _api_batch_cmds "$@"
+  (( ${#BATCH_OFF[@]} )) || return 0     # пустой — подсказка сразу, очередь не нужна
+  for k in "${!BATCH_OFF[@]}"; do
+    args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
+    [[ "${args[0]}" == batch ]] && return 1
+    _api_readonly "${args[@]}" || return 1
+  done
+}
+
+_api_batch() {
+  local dir k n triples=() args=()
+  _api_batch_cmds "$@"
+  (( ${#BATCH_OFF[@]} )) || { _api_usage "batch КОМАНДА [аргументы] [-- КОМАНДА...]"; return; }
+  _api_batch_readonly "$@" || { err "В пакете — только читающие команды"; return 2; }
+  mktmp dir -d || return 1
+  for k in "${!BATCH_OFF[@]}"; do
+    args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
+    (
+      _TMP_PATHS=(); trap _cleanup_tmp EXIT       # свои временные файлы — свои, общие не трогать
+      API_DATA="$dir/$k.data"; : > "$API_DATA"
+      exec >"$dir/$k.log" 2>&1
+      api_dispatch "${args[@]}"
+      echo "$?" > "$dir/$k.rc"
+    ) &
+  done
+  wait
+  for (( n = 0; n < ${#BATCH_OFF[@]}; n++ )); do
+    triples+=("$(cat "$dir/$n.rc" 2>/dev/null || echo 1)" "$dir/$n.data" "$dir/$n.log")
+  done
+  py api-batch-env "${triples[@]}" > "$API_DATA"
+}
+
 # ── Диспетчер ─────────────────────────────────────────────
 # Команды только для чтения идут мимо очереди: сводка не должна ждать,
 # пока задача собирает модуль.
 _api_readonly() {
   local a="${1:-}" b="${2:-}" c="${3:-}"
+  [[ "$a" == batch ]] && { _api_batch_readonly "${@:2}"; return; }
   # Разделы, где всё — чтение (задача job start сама идёт через замок, когда запустится)
   case "$a" in status|version|help|mimicry|log|job|diag) return 0 ;; esac
   # Дальше — точные команды по словам, а не маски по строке: лишнее слово в
@@ -1513,6 +1570,7 @@ api_dispatch() {
     uninstall) _api_uninstall "$@" ;;
     log) _api_log "$@" ;;
     job) _api_job "$@" ;;
+    batch) _api_batch "$@" ;;
     help)
       echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
       echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock rudirect amnezia country uninstall log job version"

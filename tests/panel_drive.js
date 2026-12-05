@@ -45,7 +45,10 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
   const nav = async (hash, sel = "h1") => {
     if (page.url() === base + "#" + hash) await page.reload({ waitUntil: "domcontentloaded" });
     else await page.goto(base + "#" + hash, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector(sel); await page.waitForTimeout(300); await noNull();
+    await page.waitForSelector(sel);
+    // Обзор сперва рисуется из снимка на устройстве — проверки идут по свежему
+    if (hash === "/") await page.waitForFunction(() => !/обновляю/.test((document.querySelector(".head .eyebrow") || {}).textContent || ""), null, { timeout: 20000 });
+    await page.waitForTimeout(300); await noNull();
   };
   // Подсказка прошлого шага не должна сойти за итог этого
   const step = async (name, fn) => {
@@ -317,6 +320,27 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     await page.waitForSelector(".head .sub >> text=/^" + (before - 1) + " из /");
     await page.click(".topo svg .node[data-c=alice]");
     await page.waitForURL(/#\/client\/alice$/);
+  });
+  await step("обзор: при открытии — сразу снимок с устройства, свежие сводки — следом", async () => {
+    await nav("/", ".head h1");
+    const has = await page.evaluate(() => { try { return !!JSON.parse(localStorage.getItem("awg-home-snap")).main[1]; } catch (_) { return false; } });
+    if (!has) throw new Error("снимок обзора не сохранился");
+    // Свежая сводка задерживается: экран — сразу из снимка, с пометкой «обновляю…»
+    let release; const gate = new Promise((ok) => { release = ok; });
+    const slow = async (r) => { await gate; r.continue().catch(() => {}); };
+    await page.route(/\/api\/status$/, slow);
+    try {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.waitForSelector(".head .eyebrow >> text=обновляю", { timeout: 5000 });
+      if (!await page.$(".head h1") || await page.$("#app .spin")) throw new Error("из снимка не нарисовалось");
+      release();
+      await page.waitForFunction(() => !/обновляю/.test(document.querySelector(".head .eyebrow").textContent), null, { timeout: 20000 });
+    } finally { release(); await page.unroute(/\/api\/status$/, slow); }
+    // Старше 30 минут — не показывается
+    await page.evaluate(() => { const s = JSON.parse(localStorage.getItem("awg-home-snap")); s.at -= 31 * 60000; localStorage.setItem("awg-home-snap", JSON.stringify(s)); });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".head h1");
+    if (/обновляю/.test(await page.textContent(".head .eyebrow"))) throw new Error("показан снимок старше 30 минут");
   });
   await step("обзор: события — только нынешних клиентов (удалённый остаётся в журнале)", async () => {
     const logf = sandboxRoot + "/expire.log", was = fs.existsSync(logf) ? fs.readFileSync(logf, "utf8") : null;

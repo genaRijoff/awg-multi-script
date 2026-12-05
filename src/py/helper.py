@@ -3662,6 +3662,15 @@ def cmd_tg_targets(conf, admins_json):
 
 
 def cmd_api_envelope(rc, data_file, log_file):
+    print(json.dumps(_api_envelope(rc, data_file, log_file), ensure_ascii=False))
+
+
+def cmd_api_batch_env(*triples):
+    """Ответы команд пакета (код, файл данных, файл журнала)... → список."""
+    print(json.dumps([_api_envelope(*triples[i:i + 3]) for i in range(0, len(triples) - 2, 3)], ensure_ascii=False))
+
+
+def _api_envelope(rc, data_file, log_file):
     try:
         raw = read(data_file).strip()
     except OSError:
@@ -3679,8 +3688,7 @@ def cmd_api_envelope(rc, data_file, log_file):
     if rc != "0":
         errs = [l.strip()[1:].strip() for l in log.splitlines() if l.strip().startswith("×")]
         error = errs[-1] if errs else (log.splitlines()[-1].strip() if log else "код %s" % rc)
-    print(json.dumps({"ok": rc == "0", "rc": int(rc), "data": data, "log": log, "error": error},
-                     ensure_ascii=False))
+    return {"ok": rc == "0", "rc": int(rc), "data": data, "log": log, "error": error}
 
 
 # ════════════════════════ архивы ════════════════════════
@@ -4274,7 +4282,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
-    "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
+    "api-batch-env": cmd_api_batch_env, "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():

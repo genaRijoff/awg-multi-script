@@ -1727,6 +1727,20 @@ chk("ждёт очередь дольше пары секунд — в журн�
     r.get("rc") == 75 and "Жду, пока закончится другая операция: warp endpoint CZ" in r.get("log", ""), r)
 r = api("clients", "list")
 chk("чтение мимо очереди", r.get("ok") is True, r)
+# Пакет: несколько чтений за один запуск awg2 — тоже мимо очереди; запись в пакете — отказ
+r = api("batch", "status", "--", "clients", "list", "--", "server", "info", env={"API_LOCK_WAIT": "1"})
+d = r.get("data") or []
+chk("api batch: чтения одним запуском (и мимо занятой очереди), ответ каждой — как у отдельного вызова",
+    r.get("ok") and len(d) == 3 and all(x.get("ok") for x in d) and isinstance(d[1].get("data"), list)
+    and d[2]["data"].get("proto") == api("server", "info")["data"].get("proto"), r)
+r = api("batch", "status", "--", "client", "del", "t-001", env={"API_LOCK_WAIT": "1"})
+chk("api batch с записью — не мимо очереди (очередь занята — ждёт её, как запись)", r.get("rc") == 75, r)
+r = api("batch", "--", "--", env={"API_LOCK_WAIT": "1"})
+chk("api batch без команд — подсказка сразу, без очереди", r.get("ok") is False and "batch КОМАНДА" in r["error"], r)
+r = api("batch", "status", "--", "client", "conf", "nobody", env={"API_LOCK_WAIT": "1"})
+d = r.get("data") or []
+chk("api batch: ошибка одной команды — в её ответе, остальные целы",
+    r.get("ok") is True and len(d) == 2 and d[0].get("ok") and d[1].get("ok") is False and "nobody" in d[1].get("error", ""), r)
 r = api("traffic", "now", env={"API_LOCK_WAIT": "1"})
 chk("живая скорость (traffic now) — мимо очереди", r.get("ok") is True, r)
 # Чтение — только точные команды по словам: хвост «info» или слово с пробелом
@@ -1741,6 +1755,10 @@ rr = {" ".join(a): api(*a, env={"API_LOCK_WAIT": "1"}).get("rc") for a in (
 chk("чтения бота и панели — по-прежнему мимо очереди", all(v != 75 for v in rr.values()), rr)
 holder.kill()
 holder.wait()
+r = api("batch", "status", "--", "client", "del", "t-001")
+names = [c["name"] for c in api("clients", "list").get("data") or []]
+chk("api batch: с записью — отказ целиком, ничего не выполнено", r.get("ok") is False and r["rc"] == 2
+    and "только читающие" in r["error"] and "t-001" in names, [r, names])
 
 # Фоновая задача: старт, опрос журнала по смещению, итог
 r = api("job", "start", "diag", "dpi-hint")

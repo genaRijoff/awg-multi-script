@@ -1640,6 +1640,44 @@ async def run():
             for row in m.reply_markup.inline_keyboard]
     chk("в два столбца, не одним списком", rows.count(2) >= rows.count(1), (rows.count(2), rows.count(1)))
 
+    print("Пакетный вызов awg2")
+    real_proc, seen = botapi._run_proc, []
+
+    async def spy(args, stdin, timeout, env):
+        seen.append(tuple(args))
+        return await real_proc(args, stdin, timeout, env)
+    botapi._run_proc = spy
+    try:
+        rs = await asyncio.gather(botapi.call("status", fresh=True), botapi.call("server", "info", fresh=True),
+                                  botapi.call("clients", "list", fresh=True))
+        chk("одновременные чтения — одним запуском awg2 (batch), ответы — каждому свой",
+            [a[0] for a in seen] == ["batch"] and seen[0].count("--") == 2 and all(r.ok for r in rs)
+            and isinstance(rs[2].data, list) and isinstance(rs[1].data, dict) and "proto" in rs[1].data, [seen, rs])
+        seen.clear()
+        r1 = await botapi.call("clients", "list", fresh=True)
+        chk("одиночное чтение — без пакета", seen == [("clients", "list")] and r1.ok, seen)
+        seen.clear()
+        rs = await asyncio.gather(botapi.call("status", fresh=True), botapi.call("client", "del", "nobody"))
+        chk("запись — не в пакете: идёт отдельно и сразу", ("client", "del", "nobody") in seen
+            and not any(a[0] == "batch" and "del" in a for a in seen), seen)
+
+        async def old_awg2(args, stdin, timeout, env):
+            seen.append(tuple(args))
+            if args[0] == "batch":
+                return botapi.Result(False, 2, error="Неизвестная команда: batch — awg2 api help")
+            return await real_proc(args, stdin, timeout, env)
+        botapi._run_proc = old_awg2
+        seen.clear()
+        rs = await asyncio.gather(botapi.call("status", fresh=True), botapi.call("server", "info", fresh=True))
+        on_after = botapi._batch_on
+        seen.clear()
+        await asyncio.gather(botapi.call("status", fresh=True), botapi.call("server", "info", fresh=True))
+        chk("awg2 без batch (старый) — те же ответы по одному, дальше пакет не пробует",
+            all(r.ok for r in rs) and on_after is False and not any(a[0] == "batch" for a in seen), [rs, seen])
+    finally:
+        botapi._run_proc = real_proc
+        botapi._batch_on = True
+
     print("Задачи")
     screen_before = SESSION.screen_id()
     sent = await press("bk:create")
