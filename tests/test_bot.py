@@ -2021,6 +2021,25 @@ async def run():
         tzstore.save(alz.USER_TZ, {})
         async with http.get(base + "/app.js") as r:
             chk("скрипт панели отдаётся", r.status == 200 and "runJob" in await r.text(), r.status)
+        # Скорость панели: Server-Timing у ответов API — вызовы awg2 запроса и весь ответ бота
+        hdr = {"Authorization": "tma " + init_data(111)}
+        async with http.post(base + "/api/clients", json={}, headers=hdr) as r:
+            stm = r.headers.get("Server-Timing", "")
+        chk("панель: Server-Timing у /api/clients — вызовы awg2 (clients list, server info) и бот",
+            re.search(r'a\d;dur=\d+;desc="clients list', stm) and 'desc="server info' in stm and re.search(r"bot;dur=\d+", stm), stm)
+        async with http.post(base + "/api/call", json={"args": ["clients", 'list"\r\nX-Bad: 1']}, headers=hdr) as r:
+            stm, bad, code = r.headers.get("Server-Timing", ""), r.headers.get("X-Bad"), r.status
+        chk("Server-Timing: второе слово команды от панели — только безопасные символы, без перевода строки",
+            code < 500 and bad is None and 'desc="clients listX-Bad 1"' in stm, [code, stm])
+        st, body = await api_("/api/perf", {})
+        sysi = body.get("sys") or {}
+        chk("панель: /api/perf — ядра, нагрузка, память и вызовы awg2 с запуска (без имён клиентов)",
+            st == 200 and sysi.get("cpus", 0) >= 1 and len(sysi.get("load", [])) == 3 and sysi.get("mem_total", 0) > 0
+            and any(r["cmd"] == "clients list" and r["n"] >= 1 for r in body.get("stats", [])), [st, sysi, body.get("stats", [])[:3]])
+        st, body = await api_("/api/perf/run", {})
+        chk("панель: «Замерить» — один вызов awg2 и набор обзора разом, мимо кэша",
+            st == 200 and body.get("one", 0) > 0 and body.get("wall", 0) > 0 and len(body.get("rows", [])) == 8
+            and {r["cmd"] for r in body["rows"]} >= {"status", "clients list", "server info", "tunnels status"}, body)
         async with http.get(base + "/icons.js") as r:
             chk("иконки панели отдаются", r.status == 200 and "const ICONS" in await r.text(), r.status)
         async with http.get(base + "/") as r:

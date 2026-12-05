@@ -1614,6 +1614,26 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
     }
   });
   await step("диагностика", async () => { await nav("/diag", "text=Система"); await shot("40-diag"); });
+  await step("скорость панели: экраны, вызовы awg2, замер и отчёт", async () => {
+    await nav("/clients", "[data-name]");
+    await nav("/server", "h1");
+    // Server-Timing от бота дошёл до страницы: у запросов — время awg2
+    const withAwg = await page.evaluate(() => PERF.req.some((r) => r.awg.length && r.bot > 0));
+    if (!withAwg) throw new Error("в замере запросов нет времени awg2 (Server-Timing)");
+    await nav("/diag", "text=Скорость панели");
+    await page.click("text=Скорость панели");
+    await page.waitForSelector("[data-name=perf-sys] >> text=Ядер процессора");
+    const navText = await page.textContent("[data-name=perf-nav]");
+    if (!/\/clients/.test(navText) || !/\/server/.test(navText)) throw new Error("экраны: " + navText);
+    if (/alice|bob/.test(navText)) throw new Error("в замере имена клиентов: " + navText);
+    await page.waitForSelector("[data-name=perf-stats] >> text=clients list");
+    await page.click("button:has-text('Замерить')");
+    await page.waitForSelector("[data-name=perf-run] >> text=Один вызов awg2", { timeout: 60000 });
+    await page.waitForSelector("[data-name=perf-run] >> text=tunnels status");
+    await page.click("[data-name=perf-copy]");
+    await shot("40a-perf");
+    await nav("/diag", "text=Система");          // следующие шаги — с экрана диагностики
+  });
   await step("домены мимикрии", async () => {
     await page.click("text=Домены мимикрии: мир");
     await page.waitForFunction(() => /готово|ошибка/.test((document.querySelector("#app .jobhead .pill") || {}).textContent || ""),

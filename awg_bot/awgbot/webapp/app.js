@@ -83,7 +83,27 @@ const postWait = (path, body) => (path === "/api/call" ? ((+body.timeout || 120)
   : path === "/api/client/del" ? 615e3 : path === "/api/send" ? 315e3 : 195e3);
 // Часовой пояс браузера — с каждым /api/me: бот поздравит с Новым годом в 00:01 по времени человека
 const ME_BODY = (() => { try { return { tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "" }; } catch (_) { return {}; } })();
+// ── Замер скорости (Диагностика → Скорость панели) ─────────
+// Каждый запрос: сколько ждали всего и сколько из этого думал awg2 (заголовок
+// Server-Timing от бота); каждый экран: сколько до содержимого и до конца.
+// Только в памяти страницы, без имён клиентов и адресов
+const PERF = { req: [], nav: [], cur: null };
+const perfLabel = (path, body) => (path === "/api/call" && Array.isArray(body.args) ? body.args.slice(0, 2).join(" ") : path.replace(/^\/api\//, ""));
+function perfNote(path, body, ms, st) {
+  if (/^\/api\/(job\/status|perf)/.test(path)) return;          // опросы задач и сам замер — не в счёт
+  const awg = [];
+  let bot = 0;
+  for (const part of String(st || "").split(",")) {
+    const m = /^\s*([\w-]+);dur=([\d.]+)(?:;desc="([^"]*)")?/.exec(part);
+    if (!m) continue;
+    if (m[1] === "bot") bot = +m[2]; else awg.push([m[3] || m[1], +m[2]]);
+  }
+  const rec = { what: perfLabel(path, body), ms: Math.round(ms), bot: Math.round(bot), awg };
+  PERF.req.unshift(rec); PERF.req.length = Math.min(PERF.req.length, 40);
+  if (PERF.cur) { PERF.cur.calls++; PERF.cur.awg = Math.max(PERF.cur.awg, ...awg.map((a) => a[1]), 0); }
+}
 async function post(path, body = {}, bg = false, ms = 0) {
+  const t0 = performance.now();
   const headers = WEB ? { "Content-Type": "application/json" }
     : { "Content-Type": "application/json", Authorization: "tma " + (tg ? tg.initData : "") };
   if (bg) headers["X-Awg-Bg"] = "1";
@@ -100,6 +120,7 @@ async function post(path, body = {}, bg = false, ms = 0) {
       signal: ac ? ac.signal : undefined,
     });
     d = await r.json().catch(() => ({}));
+    try { perfNote(path, body, performance.now() - t0, r.headers.get("Server-Timing")); } catch (_) { /* замер не мешает работе */ }
   } catch (e) {
     // «Failed to fetch» / «Load failed» — это обрыв связи, так и пишем
     throw new Error(ac && ac.signal.aborted ? `Сервер не ответил за ${Math.round(wait / 1000)} с — действие могло завершиться на сервере`
@@ -325,7 +346,7 @@ const EMOJI_ICON = {
   "👮": "user", "🎨": "palette", "📶": "gauge", "🚀": "zap", "🐢": "timer", "🚫": "circle-x", "📊": "chart-column", "📈": "chart-column", "🕒": "clock", "🎛": "sliders-horizontal", "↩": "undo-2", "💬": "message-square-text", "📱": "smartphone", "🔗": "share-2", "🙋": "user-plus", "🧯": "eraser",
   "🐳": "arrow-left-right", "🚚": "arrow-left-right",
   "🧭": "compass", "🇷🇺": "flag", "📡": "radio", "⭐": "star", "🔭": "activity", "👤": "user", "✈": "send", "🔓": "lock-open",
-  "🔒": "lock", "🪂": "life-buoy", "🎄": "sparkles", "🛩": "plane", "⏱": "timer", "↪": "corner-up-right",
+  "🔒": "lock", "🪂": "life-buoy", "🎄": "sparkles", "🛩": "plane", "⏱": "timer", "↪": "corner-up-right", "⚡": "zap",
 };
 // \p{…} старый движок не знает (вся панель падала на этой строке) — там
 // эмодзи узнаётся по суррогатной паре или блоку символов
@@ -1418,14 +1439,24 @@ function snapSave(path, target) {
   if (SNAP.size > SNAP_MAX) SNAP.delete(SNAP.keys().next().value);
 }
 
+// Экран для замера: шаблон маршрута без имён — /client/…/qr
+const perfRoute = (re) => {
+  let s = re.source.replace(/^\^|\$$/g, ""), was;
+  // Группы изнутри наружу: с классом символов или повтором — «…», остальное — как есть
+  do { was = s; s = s.replace(/\((?:\?:)?([^()]*)\)[?]?/g, (_, x) => (/\[|\\[wdsS]|[+*]/.test(x) ? "…" : x)); } while (s !== was);
+  return s.replace(/\\\//g, "/").replace(/\\(.)/g, "$1").replace(/…+/g, "…") || "/";
+};
 async function show(path, target, my) {
   const live = () => my === token, inDrawer = target !== root;
+  const t0 = performance.now();
+  let rec = null, spin = false;
   // Экран отрисовывает то, что успел загрузить; ушли с него — молчит.
   // Условные части экрана приходят как null — их просто нет (иначе «null» текстом)
   const ctx = { put: (...nodes) => {
     if (!live()) return;
     target.classList.remove("reloading");
     target.replaceChildren(...egrid(nodes.flat(Infinity).filter((n) => n != null && n !== false)));
+    if (rec && !spin && !rec.first) rec.first = Math.round(performance.now() - t0);
   }, live, drawer: inDrawer };
   // Тот же экран обновляется после действия — прежнее остаётся на месте (без
   // «Загрузка…» и прыжка наверх), пока не придёт новое; нажать в нём нельзя
@@ -1436,15 +1467,21 @@ async function show(path, target, my) {
     const m = path.match(re);
     if (!m) continue;
     const snap = !same && !inDrawer && SNAP.get(path);
+    rec = { what: perfRoute(re), first: 0, full: 0, calls: 0, awg: 0, snap: !!snap, same };
+    PERF.cur = rec;
     if (same) target.classList.add("reloading");
     else {
       if (inDrawer) target.scrollTop = 0;
       else { window.scrollTo(0, 0); S.listShown = false; S.listRedraw = null; }
       if (snap) { target.replaceChildren(...snap); target.classList.add("reloading"); }
-      else ctx.put(h("div", { class: "spin" }, "Загрузка…"));
+      else { spin = true; ctx.put(h("div", { class: "spin" }, "Загрузка…")); spin = false; }
     }
     try {
       await fn(ctx, ...m.slice(1).map(decodeURIComponent));
+      if (live() && rec.what !== "/diag/perf") {
+        rec.full = Math.round(performance.now() - t0); rec.first = rec.first || rec.full;
+        PERF.nav.unshift(rec); PERF.nav.length = Math.min(PERF.nav.length, 20);
+      }
       // Карточка поменяла клиента — список за ней показывает то же самое
       if (inDrawer && live() && S.listRedraw) S.listRedraw();
     } catch (e) {
@@ -1454,6 +1491,7 @@ async function show(path, target, my) {
         h("button", { class: "btn-block", onclick: render }, "Повторить")));
     } finally {
       if (live()) target.classList.remove("reloading");
+      if (PERF.cur === rec) PERF.cur = null;
     }
     return true;
   }
@@ -5264,6 +5302,61 @@ route(/^\/diag\/route(?:\/([^/]+))?$/, async (ctx, who) => {
   if (!who) sel.focus(); else inp.focus();
 });
 
+// ── Скорость панели ───────────────────────────────────────
+const msFmt = (ms) => (ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 0 : 1).replace(".", ",") + " с" : Math.round(ms) + " мс");
+const msCls = (ms) => (ms >= 2000 ? "bad" : ms >= 700 ? "warn" : "ok");
+const msSpan = (ms) => h("span", { class: "mono " + msCls(ms) }, msFmt(ms));
+function perfVerdict(one, wall) {
+  if (one >= 800) return "Каждый вызов awg2 обходится дорого: сервер медленно запускает скрипт. Поможет меньше вызовов на экран (пакетный вызов).";
+  if (wall >= one * 3 && wall >= 1500) return "Вызовы мешают друг другу: на сервере мало ядер или он занят. Поможет меньше одновременных вызовов.";
+  if (wall >= 1500) return "Обзор открывается заметно долго — поможет показ прошлых данных сразу.";
+  return "Сервер отвечает быстро.";
+}
+function perfReport(d, run) {
+  const s = d.sys || {}, out = [];
+  out.push(`AWG Toolza ${S.version || "?"} · ядер ${s.cpus || "?"} · нагрузка ${(s.load || []).join(" / ") || "?"} · память ${s.mem_free || "?"}/${s.mem_total || "?"} МБ`);
+  if (run) {
+    out.push(`Один вызов awg2: ${run.one} мс · обзор разом (${run.rows.length} вызовов, мимо кэша): ${run.wall} мс`);
+    out.push("  " + run.rows.map((r) => `${r.cmd} ${r.ms}`).join(" · "));
+  }
+  if (PERF.nav.length) out.push("Экраны: " + PERF.nav.slice(0, 10).map((n) => `${n.what} ${n.first}/${n.full} мс (${n.calls})`).join(" · "));
+  if ((d.stats || []).length) out.push("awg2 с запуска бота: " + d.stats.slice(0, 10).map((r) => `${r.cmd} ${r.n}×${r.avg} (макс ${r.max})`).join(" · "));
+  return out.join("\n");
+}
+route(/^\/diag\/perf$/, async (ctx) => {
+  const d = await post("/api/perf");
+  const s = d.sys || {};
+  let run = null;
+  const res = h("div", { "data-name": "perf-run" });
+  const drawRun = () => res.replaceChildren(...(run ? [
+    h("div", { class: "card" },
+      kv("Один вызов awg2", msSpan(run.one)),
+      kv(`Обзор разом · ${run.rows.length} вызовов`, msSpan(run.wall)),
+      h("div", { class: "muted small", style: "margin-top:8px" }, perfVerdict(run.one, run.wall))),
+    h("div", { class: "card" }, run.rows.map((r) => kv(r.cmd, r.ok ? msSpan(r.ms) : h("span", { class: "muted" }, msFmt(r.ms) + " · ошибка"))))] : []));
+  const go2 = btn("▶️ Замерить", (b) => busy(b, async () => {
+    run = (await post("/api/perf/run", {}, false, 200000)); drawRun(); haptic();
+  }), "btn-primary btn-block");
+  const mins = Math.floor((s.up || 0) / 60);
+  ctx.put(title("⚡ Скорость панели"),
+    h("div", { class: "muted small", style: "margin:0 4px 6px" }, "Сколько думает сервер и сколько ждёт экран. «Замерить» вызывает то же, что обзор при открытии, разом и мимо кэша."),
+    h("div", { class: "card", "data-name": "perf-sys" },
+      kv("Ядер процессора", String(s.cpus || "?")),
+      kv("Нагрузка за 1 / 5 / 15 мин", (s.load || []).join(" / ") || "?"),
+      kv("Память свободно / всего", s.mem_total ? `${s.mem_free} / ${s.mem_total} МБ` : "?"),
+      kv("Бот работает", mins >= 60 ? `${Math.floor(mins / 60)} ч ${mins % 60} мин` : `${mins} мин`)),
+    res, go2,
+    h("h2", {}, "Экраны на этом устройстве"),
+    PERF.nav.length ? h("div", { class: "card", "data-name": "perf-nav" }, PERF.nav.map((n) =>
+      kv(`${n.what}${n.snap ? " · снимок" : ""}`, h("span", {}, msSpan(n.first), h("span", { class: "muted" }, ` · всё ${msFmt(n.full)} · ${n.calls} запр.`)))))
+      : h("div", { class: "card empty" }, "Открой несколько экранов — здесь появится, сколько каждый ждал данные."),
+    h("h2", {}, "Вызовы awg2 с запуска бота"),
+    (d.stats || []).length ? h("div", { class: "card", "data-name": "perf-stats" }, d.stats.slice(0, 15).map((r) =>
+      kv(r.cmd, h("span", {}, msSpan(r.avg), h("span", { class: "muted" }, ` · ${r.n}× · макс ${msFmt(r.max)}${r.hits ? ` · кэш ${r.hits}` : ""}`)))))
+      : h("div", { class: "card empty" }, "Вызовов ещё не было."),
+    h("button", { class: "btn-block", "data-name": "perf-copy", onclick: () => copy(perfReport(d, run)) }, icon("copy"), "Скопировать отчёт"));
+});
+
 route(/^\/diag$/, async (ctx) => {
   const r = await callR(["diag", "status"]);
   ctx.put(title("🩺 Диагностика"), logCard(r.log),
@@ -5274,7 +5367,8 @@ route(/^\/diag$/, async (ctx) => {
       menuItem("📍 Домены мимикрии: Россия", "пул для серверов в РФ", () => runJob(ctx, "Домены мимикрии (Россия)", ["diag", "domains", "ru"])),
       menuItem("🎯 Тест мимикрии", "захват первых пакетов клиента", () => go("/diag/sniff")),
       menuItem("🔍 DPI у клиента", "проверка со стороны клиента", () => go("/diag/dpi")),
-      menuItem("🧭 Куда идёт адрес", "через какой туннель клиент ходит на сайт", () => go("/diag/route"))),
+      menuItem("🧭 Куда идёт адрес", "через какой туннель клиент ходит на сайт", () => go("/diag/route")),
+      menuItem("⚡ Скорость панели", "сколько думает сервер и сколько ждёт экран", () => go("/diag/perf"))),
     h("h2", {}, "Ещё"),
     h("div", { class: "card list" },
       menuItem("📜 Журналы служб", "последние строки журнала", () => go("/diag/logs")),

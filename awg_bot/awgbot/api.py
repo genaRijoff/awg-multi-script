@@ -12,9 +12,12 @@ job_start возвращает id, job_status — состояние и новы
 from __future__ import annotations
 
 import asyncio
+import collections
+import contextvars
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -102,13 +105,53 @@ def _inflight_done(key: tuple[str, ...], task: "asyncio.Task[Result]") -> None:
         task.exception()            # прочитано: без «Task exception was never retrieved»
 
 
-async def call(*args: Any, stdin: str | bytes | None = None,
-               timeout: float = DEFAULT_TIMEOUT, env: dict[str, str] | None = None) -> Result:
+# ── Замер скорости ────────────────────────────────────────
+# Сколько думает awg2: по командам (первые два слова — без имён клиентов и
+# адресов) с запуска бота, последние вызовы, и для заголовка Server-Timing —
+# вызовы текущего запроса панели (REQ_TIMINGS ставит обёртка запроса).
+REQ_TIMINGS: contextvars.ContextVar[list | None] = contextvars.ContextVar("awg2_timings", default=None)
+_stats: dict[str, list] = {}            # команда → [вызовов, всего мс, максимум мс, последний мс, из кэша]
+_recent: collections.deque = collections.deque(maxlen=40)   # (unix-время, команда, мс)
+STARTED = time.time()
+
+
+def perf_key(args: tuple | list) -> str:
+    return " ".join(str(a) for a in list(args)[:2])
+
+
+def _stat(key: str) -> list:
+    return _stats.setdefault(key, [0, 0.0, 0.0, 0.0, 0])
+
+
+def perf_stats() -> list[dict]:
+    """Команды awg2 с запуска бота — больше всего времени сверху."""
+    rows = [{"cmd": k, "n": n, "avg": round(tot / n) if n else 0, "max": round(mx), "last": round(last), "hits": hits}
+            for k, (n, tot, mx, last, hits) in _stats.items()]
+    return sorted(rows, key=lambda r: -(r["avg"] * r["n"]))
+
+
+def perf_recent() -> list[dict]:
+    return [{"at": int(t), "cmd": k, "ms": round(ms)} for t, k, ms in reversed(_recent)]
+
+
+async def call(*args: Any, stdin: str | bytes | None = None, timeout: float = DEFAULT_TIMEOUT,
+               env: dict[str, str] | None = None, fresh: bool = False) -> Result:
     """awg2 api АРГУМЕНТЫ... → Result. Не бросает исключений. Чтения из
     CACHED отдаются из кэша CACHE_TTL секунд, записи его сбрасывают.
-    env — добавочные переменные окружения awg2 (вызов тогда мимо кэша)."""
+    env — добавочные переменные окружения awg2 (вызов тогда мимо кэша);
+    fresh — мимо кэша (замер скорости)."""
+    t0, how = time.monotonic(), []
+    r = await _call(args, stdin, timeout, env, fresh, how)
+    took = REQ_TIMINGS.get()
+    if took is not None:
+        took.append((perf_key(args), (time.monotonic() - t0) * 1000, how[0] if how else ""))
+    return r
+
+
+async def _call(args: tuple, stdin: str | bytes | None, timeout: float, env: dict[str, str] | None,
+                fresh: bool, how: list) -> Result:
     key = tuple(str(a) for a in args)
-    if stdin is not None or env or not _cacheable(key) or CACHE_TTL <= 0:
+    if stdin is not None or env or fresh or not _cacheable(key) or CACHE_TTL <= 0:
         if _writes(key):
             invalidate()
         r = await _run(*args, stdin=stdin, timeout=timeout, env=env)
@@ -118,6 +161,8 @@ async def call(*args: Any, stdin: str | bytes | None = None,
     hit = _cache.get(key)
     loop = asyncio.get_running_loop()
     if hit and loop.time() - hit[0] < CACHE_TTL:
+        how.append("cache")
+        _stat(perf_key(args))[4] += 1
         return hit[1]
     # Общий вызов — отдельная задача: отмена одного из ждущих (закрыли экран,
     # тайм-аут обработчика) не отменяет его остальным — раньше CancelledError
@@ -127,11 +172,28 @@ async def call(*args: Any, stdin: str | bytes | None = None,
         task = asyncio.ensure_future(_cached_run(key, args, timeout, _gen))
         _inflight[key] = task
         task.add_done_callback(lambda t, k=key: _inflight_done(k, t))
+    else:
+        how.append("shared")            # тот же вызов уже идёт — ждём его, а не запускаем второй
     return await asyncio.shield(task)
 
 
 async def _run(*args: Any, stdin: str | bytes | None = None,
                timeout: float = DEFAULT_TIMEOUT, env: dict[str, str] | None = None) -> Result:
+    t0 = time.monotonic()
+    try:
+        return await _run_proc(args, stdin, timeout, env)
+    finally:
+        ms, key = (time.monotonic() - t0) * 1000, perf_key(args)
+        s = _stat(key)
+        s[0] += 1
+        s[1] += ms
+        s[2] = max(s[2], ms)
+        s[3] = ms
+        _recent.append((time.time(), key, ms))
+
+
+async def _run_proc(args: tuple, stdin: str | bytes | None, timeout: float,
+                    env: dict[str, str] | None) -> Result:
     argv = [AWG2, "api", *(str(a) for a in args)]
     data = stdin.encode() if isinstance(stdin, str) else stdin
     try:
