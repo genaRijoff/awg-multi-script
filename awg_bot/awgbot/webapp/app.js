@@ -2478,10 +2478,11 @@ function homeExtraLoad() {
 
 // Снимок обзора на устройстве: Mini App каждый раз открывается заново, и обзор
 // ждал свежие сводки секунды. Теперь при открытии он сразу рисуется из прошлой
-// сводки (не старше 30 минут), а свежая подменяет её, когда придёт. Только
+// сводки (не старше суток: панель открывают раз в несколько часов) с пометкой
+// «обновляю… данные N назад», а свежая подменяет её, когда придёт. Только
 // сводки — без ключей и конфигов, только в этом браузере; выход из веб-панели
 // его стирает
-const HOME_SNAP = "awg-home-snap", HOME_SNAP_MAX = 30 * 60 * 1000;
+const HOME_SNAP = "awg-home-snap", HOME_SNAP_MAX = 24 * 3600 * 1000;
 let homeSnapUsed = false;
 function homeSnapGet() {
   try {
@@ -2509,10 +2510,10 @@ route(/^\/$/, async (ctx) => {
       Promise.all([post("/api/me", ME_BODY), post("/api/status"), post("/api/clients").catch((e) => { clE = e; return null; })])
         .then((main) => { if (curPath() === "/") { homeRedraw = { ex, main, clErr: clE }; render(); } })
         .catch((e) => { if (curPath() === "/") toast("⚠️ Обзор не обновился: " + e.message, 5000); });
-      redraw = { ex: { v: snap.extra || [null, null, null], p: ex.p }, main: snap.main, clErr: null, stale: true };
+      redraw = { ex: { v: snap.extra || [null, null, null], p: ex.p }, main: snap.main, clErr: null, stale: true, age: Date.now() - snap.at };
     }
   }
-  const stale = !!(redraw && redraw.stale);
+  const stale = !!(redraw && redraw.stale), staleAge = stale ? redraw.age : 0;
   let clErr = redraw ? redraw.clErr : null;
   const ex = redraw ? redraw.ex : homeExtraLoad();
   const [me, d, cl] = redraw ? redraw.main
@@ -2542,7 +2543,8 @@ route(/^\/$/, async (ctx) => {
   for (const c of rows) c.online = liveOnline(c, S.live);
   const now = new Date();
   const eyebrow = now.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" }) + " · "
-    + now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) + (stale ? " · обновляю…" : "");
+    + now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+    + (stale ? " · обновляю…" + (staleAge >= 120000 ? ` данные ${fmtDur(staleAge / 1000)} назад` : "") : "");
   const online = rows.filter((c) => c.online).length, byLimit = rows.filter((c) => c.blocked && c.blocked_by === "traffic").length;
   const byExp = rows.filter((c) => c.blocked && c.blocked_by === "expire").length;
   const byMeta = rows.filter((c) => c.blocked && c.blocked_by === "meta").length;

@@ -2575,6 +2575,21 @@ rc, out, _ = bash('API_DATA=$(mktemp); upstream_tags() { :; }; api_dispatch modu
 chk("module tags: пусто — ошибка, есть теги — успех", "Список тегов не получен" in out and "rc=1" in out
     and out.strip().endswith("rc=0"), out)
 
+# WARP: ответ cdn-cgi/trace в читающем вызове — из памяти 2 минуты (тот же узел), без ответа — 30 с
+WT = (f'WARP_CONF="{TMP}/wt.conf"; printf "[Peer]\\nEndpoint = 1.2.3.4:2408\\n" > "$WARP_CONF"; warp_backend() {{ echo wg; }}; '
+      'rm -f "$STATE_DIR/warp-trace"; : > "$CALLS"; curl() { echo C >> "$CALLS"; printf "colo=FRA\\nwarp=on\\n"; }; ')
+rc, out, _ = bash(WT + 'API_RO=1; a=$(warp_trace); b=$(warp_trace); n1=$(grep -c C "$CALLS"); '
+                  'sed -i "s/1.2.3.4/5.6.7.8/" "$WARP_CONF"; c=$(warp_trace); n2=$(grep -c C "$CALLS"); '
+                  'sed -i "1s/.*/$(( $(date +%s) - 200 ))/" "$STATE_DIR/warp-trace"; d=$(warp_trace); n3=$(grep -c C "$CALLS"); '
+                  'echo "$n1 $n2 $n3"; echo "$b" | grep -c colo=FRA')
+chk("WARP trace в читающем вызове: повтор — из памяти, другой узел или 2 минуты прошли — заново",
+    out.split()[:4] == ["1", "2", "3", "1"], out)
+rc, out, _ = bash(WT + 'warp_trace >/dev/null; warp_trace >/dev/null; grep -c C "$CALLS"')
+chk("WARP trace вне читающего вызова (меню) — каждый раз заново", out.strip() == "2", out)
+rc, out, _ = bash(WT + 'curl() { echo C >> "$CALLS"; }; API_RO=1; warp_trace >/dev/null; warp_trace >/dev/null; '
+                  'sed -i "1s/.*/$(( $(date +%s) - 40 ))/" "$STATE_DIR/warp-trace"; warp_trace >/dev/null; grep -c C "$CALLS"')
+chk("WARP trace без ответа — помнится только 30 с", out.strip() == "2", out)
+
 print("Мимикрия как у сервера")
 with open(conf, "w") as f:
     f.write(OLD20.replace("# AWG_MIMICRY=quic", "# AWG_MIMICRY=dns\n# AWG_MIMICRY_DOMAIN=example.com\n# AWG_OBF_LEVEL=2"))

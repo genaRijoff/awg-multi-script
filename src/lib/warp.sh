@@ -912,12 +912,34 @@ warp_set_backend() {  # wg|usque — с установкой, если нужн�
   ok "Бэкенд WARP: $(warp_backend)"
 }
 
+# cdn-cgi/trace через warp0. В читающем вызове API ответ помнится 2 минуты (без
+# ответа — 30 с) для того же бэкенда и узла: экран «Туннели» ждал его каждый раз
+# до 4 с. Меню и health-check спрашивают Cloudflare сами, без памяти
+warp_trace() {
+  local ep="" l key ts="" k="" body now ttl f="$STATE_DIR/warp-trace"
+  [[ -f "$WARP_CONF" ]] && while IFS= read -r l; do
+    [[ "$l" =~ ^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*(.*)$ ]] && { ep="${BASH_REMATCH[1]}"; break; }
+  done < "$WARP_CONF"
+  key="$(warp_backend)|$ep"
+  now=${EPOCHSECONDS:-$(date +%s)}
+  if [[ -n "${API_RO:-}" && -f "$f" ]]; then
+    { read -r ts; read -r k; body=$(cat); } < "$f" 2>/dev/null
+    if [[ "$ts" =~ ^[0-9]+$ && "$k" == "$key" ]]; then
+      if [[ "$body" == *"warp="* ]]; then ttl=120; else ttl=30; fi
+      (( now - ts < ttl )) && { printf '%s\n' "$body"; return 0; }
+    fi
+  fi
+  body=$(curl -4 -s --max-time 4 --interface "$WARP_IF" https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+  { printf '%s\n%s\n%s\n' "$now" "$key" "$body" > "$f"; } 2>/dev/null || true
+  printf '%s\n' "$body"
+}
+
 warp_status() {
   local be trace st colo wip n total o cc
   be=$(warp_backend)
   echo -e "  Бэкенд    : ${W}$be${N}"
   if warp_is_up; then
-    trace=$(curl -4 -s --max-time 4 --interface "$WARP_IF" https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+    trace=$(warp_trace)
     st=$(sed -n 's/^warp=//p' <<< "$trace"); colo=$(sed -n 's/^colo=//p' <<< "$trace"); wip=$(sed -n 's/^ip=//p' <<< "$trace")
     case "$st" in
       plus) echo -e "  Туннель   : ${G}● Warp+${N}" ;;

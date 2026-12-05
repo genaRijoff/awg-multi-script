@@ -336,11 +336,20 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
       release();
       await page.waitForFunction(() => !/обновляю/.test(document.querySelector(".head .eyebrow").textContent), null, { timeout: 20000 });
     } finally { release(); await page.unroute(/\/api\/status$/, slow); }
-    // Старше 30 минут — не показывается
-    await page.evaluate(() => { const s = JSON.parse(localStorage.getItem("awg-home-snap")); s.at -= 31 * 60000; localStorage.setItem("awg-home-snap", JSON.stringify(s)); });
+    // Снимку 3 часа — показан с возрастом; старше суток — не показывается
+    await page.evaluate(() => { const s = JSON.parse(localStorage.getItem("awg-home-snap")); s.at -= 3 * 3600000; localStorage.setItem("awg-home-snap", JSON.stringify(s)); });
+    let release2; const gate2 = new Promise((ok) => { release2 = ok; });
+    const slow2 = async (r) => { await gate2; r.continue().catch(() => {}); };
+    await page.route(/\/api\/status$/, slow2);
+    try {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.waitForSelector(".head .eyebrow >> text=/обновляю… данные .+ назад/", { timeout: 5000 });
+    } finally { release2(); await page.unroute(/\/api\/status$/, slow2); }
+    await page.waitForFunction(() => !/обновляю/.test(document.querySelector(".head .eyebrow").textContent), null, { timeout: 20000 });
+    await page.evaluate(() => { const s = JSON.parse(localStorage.getItem("awg-home-snap")); s.at -= 25 * 3600000; localStorage.setItem("awg-home-snap", JSON.stringify(s)); });
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector(".head h1");
-    if (/обновляю/.test(await page.textContent(".head .eyebrow"))) throw new Error("показан снимок старше 30 минут");
+    if (/обновляю/.test(await page.textContent(".head .eyebrow"))) throw new Error("показан снимок старше суток");
   });
   await step("обзор: события — только нынешних клиентов (удалённый остаётся в журнале)", async () => {
     const logf = sandboxRoot + "/expire.log", was = fs.existsSync(logf) ? fs.readFileSync(logf, "utf8") : null;

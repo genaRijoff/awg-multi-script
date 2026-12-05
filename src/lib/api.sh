@@ -483,7 +483,7 @@ _api_traffic() {
 # ── Диагностика ───────────────────────────────────────────
 _api_diag() {
   case "${1:-}" in
-    status) do_status ;;
+    status) _api_ro_prefetch units markers; do_status ;;
     domains) domains_check "$([[ "${2:-}" == ru ]] && echo ru || echo world)" ;;
     sniff-list) _sniff_candidates | api_rows name endpoint ;;
     sniff)
