@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.79"
+VERSION="v1.2.80"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -320,7 +320,16 @@ fmt_bytes() {
 
 # Версия "v0.8.35" → сравнимое число. Результат начинается с нуля, поэтому
 # сравнивать только через 10#.
-ver_num() { echo "${1#v}" | awk -F'[.-]' '{printf "%d%03d%03d\n", $1, $2, $3}'; }
+# v1.2.79 → 1002079. Без внешних программ: сводка зовёт сравнение версий на
+# каждом вызове, а каждый awk на слабом VPS — десятки миллисекунд
+ver_num() {
+  local v="${1#v}" a b c
+  IFS='.-' read -r a b c _ <<< "$v"
+  [[ "$a" =~ ^[0-9]+ ]] && a=${BASH_REMATCH[0]} || a=0
+  [[ "$b" =~ ^[0-9]+ ]] && b=${BASH_REMATCH[0]} || b=0
+  [[ "$c" =~ ^[0-9]+ ]] && c=${BASH_REMATCH[0]} || c=0
+  printf '%d%03d%03d\n' "$((10#$a))" "$((10#$b))" "$((10#$c))"
+}
 
 # Встроенный Python читается с дескриптора: код не упирается в предел длины
 # аргумента (128 КБ), а stdin остаётся свободным для данных.
@@ -349,6 +358,35 @@ py() {
   fi
 }
 cps() { python3 /dev/fd/3 "$@" 3<<< "$_CPS_GENERATOR"; }
+
+# Вывод py с диска, пока не поменялись файлы, от которых он зависит: на слабом
+# сервере Python запускается долго, а статусы на каждом открытии спрашивают
+# одно и то же. Кэш лежит рядом с модулем помощника и уходит вместе с ним при
+# смене версии. По файлам — только в читающем вызове API (API_RO): то, что
+# пишет, читает как раньше. Без файлов — вывод постоянный (таблицы помощника).
+#   pyc ИМЯ "ФАЙЛ..." АРГУМЕНТЫ_PY...
+pyc() {
+  local c="$1" fl=() key="" l=() out rc t
+  read -ra fl <<< "$2"; shift 2
+  if (( ${#fl[@]} )); then
+    [[ -n "${API_RO:-}" ]] && key=$(stat -L --printf '%n:%y:%z:%s:%i;' "${fl[@]}" 2>/dev/null)
+  else key=-; fi
+  if [[ -z "$key" ]] || ! declare -F _py_mod >/dev/null || ! _py_mod; then py "$@"; return; fi
+  c="$_PY_MOD/$c.cache"
+  if mapfile -t l 2>/dev/null < "$c" && [[ "${l[0]:-}" == "$key" ]]; then
+    (( ${#l[@]} < 2 )) || printf '%s\n' "${l[@]:1}"
+    return 0
+  fi
+  out=$(py "$@"); rc=$?
+  if (( rc == 0 )); then        # команды пакета — подоболочки с общим $$
+    t="$c.${BASHPID:-$$}"
+    if { printf '%s\n' "$key"; [[ -z "$out" ]] || printf '%s\n' "$out"; } > "$t" 2>/dev/null; then
+      mv -f "$t" "$c" 2>/dev/null || rm -f "$t" 2>/dev/null
+    else rm -f "$t" 2>/dev/null; fi
+  fi
+  [[ -z "$out" ]] || printf '%s\n' "$out"
+  return "$rc"
+}
 
 # Самостоятельный служебный скрипт из функций и переменных awg2.
 # Нужен для всего, что systemd вызывает без awg2: при загрузке, из таймеров
@@ -817,7 +855,42 @@ secure_boot_on() {
 }
 
 # ── systemd ───────────────────────────────────────────────
-unit_active()  { systemctl is-active --quiet "$1" 2>/dev/null; }
+# В читающем вызове API (API_RO) состояния служб опрошены заранее, все разом
+# (_ua_prefetch): сводки спрашивают одни и те же службы по нескольку раз и в
+# подпроцессах $(…), где запомненное не возвращается, — а каждый systemctl на
+# слабом VPS стоит десятки миллисекунд
+declare -gA _UA_MEMO=()
+unit_active() {
+  if [[ -n "${API_RO:-}" && -n "${_UA_MEMO[$1]:-}" ]]; then [[ "${_UA_MEMO[$1]}" == active ]]; return; fi
+  systemctl is-active --quiet "$1" 2>/dev/null
+}
+# Читающий вызов: что сводки спрашивают по многу раз — один раз заранее, в этой
+# оболочке (подпроцессы $(…) получают готовое). Только нужное команде:
+# units — службы, markers — метки awg0.conf, kernel — ядро и модуль,
+# clients — имена и адреса клиентов
+_api_ro_prefetch() {  # units|markers|kernel|clients...
+  local w
+  [[ -n "${API_RO:-}" ]] || return 0
+  for w in "$@"; do
+    case "$w" in
+      units) _ua_prefetch ;; markers) _conf_markers_load ;; kernel) _kfacts_load ;; clients) _cni_load ;;
+    esac
+  done
+  return 0
+}
+
+_ua_prefetch() {  # → _UA_MEMO по службам awg2 (один systemctl)
+  local i units=() states=()
+  [[ -n "${API_RO:-}" ]] || return 0
+  (( ${#_UA_MEMO[@]} )) && return 0
+  units=("$BOT_UNIT" "$WEB_UNIT" "$XRAY_UNIT" "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$T2S_UNIT" "$EXITS_UNIT"
+         "$EXITS_HEALTH_UNIT" "$EXITS_HEALTH_TIMER" "$DNS_UNIT" "$DNS_SOCKET" "$WGOBF_UNIT" awg-warp-healthcheck.timer
+         awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$VKBLOCK_UNIT" "$RUBLOCK_UNIT" "$SMTPBLOCK_UNIT"
+         "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
+  mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
+  (( ${#states[@]} == ${#units[@]} )) || return 0
+  for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done
+}
 unit_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 
 # write_unit ИМЯ < содержимое — пишет /etc/systemd/system/ИМЯ и перечитывает.
@@ -1112,8 +1185,10 @@ COUNTRY_SOURCES=(
 
 # Страна по геосервисам (кэш) и выбранная вручную. Флаг — по ручной, если она есть:
 # геобазы бывают дружно неправы (сервер в Вене, а адрес «нидерландский»).
-country_auto() { awk 'NR == 1 && $1 ~ /^[A-Z][A-Z]$/ {print $1}' "$COUNTRY_CACHE" 2>/dev/null || true; }
-country_manual() { awk 'NR == 1 && $1 ~ /^[A-Z][A-Z]$/ {print $1}' "$COUNTRY_MANUAL" 2>/dev/null || true; }
+# Первое слово первой строки, если это код страны (без awk: сводка — на каждом вызове)
+_cc_file() { local c=""; read -r c _ 2>/dev/null < "$1" || true; [[ "$c" =~ ^[A-Z][A-Z]$ ]] && echo "$c"; return 0; }
+country_auto() { _cc_file "$COUNTRY_CACHE"; }
+country_manual() { _cc_file "$COUNTRY_MANUAL"; }
 country_is_manual() { [[ -n "$(country_manual)" ]]; }
 server_country() {
   local c
@@ -1123,8 +1198,8 @@ server_country() {
 }
 # Голоса последней проверки: «NL=4,DE=1» (или пусто)
 country_votes() {
-  local v
-  v=$(awk 'NR == 1 {print $4}' "$COUNTRY_CACHE" 2>/dev/null)
+  local v=""
+  read -r _ _ _ v _ 2>/dev/null < "$COUNTRY_CACHE" || true
   [[ "$v" =~ ^[A-Z]{2}=[0-9]+(,[A-Z]{2}=[0-9]+)*$ ]] && echo "$v"
   return 0
 }
@@ -1318,7 +1393,26 @@ server_exists() { [[ -f "$SERVER_CONF" ]]; }
 iface_up() { ip link show "$AWG_IF" &>/dev/null; }
 
 # ── Метки шапки ───────────────────────────────────────────
+# В читающем вызове API метки шапки awg0.conf читаются один раз
+# (_conf_markers_load) — сводки спрашивают их по многу раз и в подпроцессах
+declare -gA _CONF_MK=()
+_CONF_MK_ON=""
+_conf_markers_load() {
+  local line
+  [[ -n "${API_RO:-}" && -f "$SERVER_CONF" && -z "$_CONF_MK_ON" ]] || return 0
+  _CONF_MK=()
+  while IFS= read -r line; do
+    [[ "$line" == \[* ]] && break
+    [[ "$line" =~ ^#\ ([A-Za-z0-9_]+)=(.*)$ ]] || continue
+    [[ -n "${_CONF_MK[${BASH_REMATCH[1]}]+x}" ]] || _CONF_MK[${BASH_REMATCH[1]}]="${BASH_REMATCH[2]}"
+  done < "$SERVER_CONF"
+  _CONF_MK_ON=1
+}
 conf_marker() {
+  if [[ -n "${_CONF_MK_ON:-}" ]]; then
+    [[ -n "${_CONF_MK[$1]+x}" ]] && printf '%s\n' "${_CONF_MK[$1]}"
+    return 0
+  fi
   [[ -f "$SERVER_CONF" ]] || return 0
   awk -v k="$1" '
     /^\[/ { exit }
@@ -1459,7 +1553,8 @@ client_files_sync_suffix() {
 
 # Клиенты сервера: строки «имя<TAB>ключ<TAB>AllowedIPs<TAB>expires<TAB>orig_ips<TAB>mimicry
 # <TAB>limit<TAB>blocked_by».
-clients_tsv() { server_exists || return 0; py peers "$SERVER_CONF"; }
+# Разбор конфига — с диска, пока конфиг тот же (pyc: только в читающем вызове API)
+clients_tsv() { server_exists || return 0; pyc peers "$SERVER_CONF" peers "$SERVER_CONF"; }
 # То же через «|»: табуляция для read — пробельный разделитель, подряд идущие
 # табы схлопываются, и пустые колонки (срок, orig_ips) сдвигают соседние.
 clients_psv() { clients_tsv | tr '\t' '|'; }
@@ -1468,13 +1563,25 @@ clients_psv() { clients_tsv | tr '\t' '|'; }
 # AllowedIPs — адрес-заглушка, настоящий лежит в orig_ips: без этого
 # peers_sync выкидывал его из списков WARP/Xray/exit, и после разблокировки
 # клиент шёл мимо туннеля.
+# В читающем вызове API (API_RO) — из памяти, если список прочитан заранее
+# (_api_ro_prefetch clients): статусы туннелей читали его по нескольку раз, и
+# каждый раз это Python
+_CNI_ON=0 _CNI=""
 clients_name_ip() {
+  if [[ -n "${API_RO:-}" && "$_CNI_ON" == 1 ]]; then [[ -z "$_CNI" ]] || printf '%s\n' "$_CNI"; return 0; fi
+  _clients_name_ip
+}
+_clients_name_ip() {
   local name aip orig _
   while IFS='|' read -r name _ aip _ orig _; do
     [[ -n "$orig" ]] && aip="$orig"
     [[ -n "$name" && -n "$aip" ]] || continue
     echo "${name}|${aip%%/*}"
   done < <(clients_psv)
+}
+_cni_load() {
+  [[ -n "${API_RO:-}" && "$_CNI_ON" != 1 ]] || return 0
+  _CNI=$(_clients_name_ip); _CNI_ON=1
 }
 
 client_exists() { clients_tsv | awk -F'\t' -v n="$1" '$1 == n {f = 1} END {exit !f}'; }
@@ -1619,13 +1726,26 @@ kernel_gap() {
 # others — без работающего ядра (о нём говорит reboot_reason).
 kernel_gap_line() {  # [others]
   local skip=""
+  if [[ -n "${_KF_ON:-}" && -z "${1:-}" ]]; then [[ -n "$_KF_GAP" ]] && echo "$_KF_GAP"; return 0; fi
   [[ "${1:-}" == others ]] && skip=$(uname -r)
   kernel_gap | awk -v r="$skip" 'r == "" || $1 != r' | sed 's/ нет-заголовков$/ (нет заголовков)/' | paste -sd, - | sed 's/,/, /g'
+}
+
+# Ядро и модуль в читающем вызове API — один раз (_kfacts_load): сводка и
+# server info в одном пакете считали одно и то же дважды, а это modinfo по
+# каждому ядру, sort и stat. Между вызовами не помнится — устареть не может
+_KF_ON="" _KF_REBOOT="" _KF_GAP="" _KF_NEW=""
+_kfacts_load() {
+  local r g n
+  [[ -n "${API_RO:-}" && -z "$_KF_ON" ]] || return 0
+  r=$(reboot_reason); g=$(kernel_gap_line); n=$(kernel_ready_new)
+  _KF_REBOOT="$r" _KF_GAP="$g" _KF_NEW="$n" _KF_ON=1
 }
 
 # Почему нужна перезагрузка (сервера или модуля). Пусто — не нужна.
 reboot_reason() {
   local running newest
+  if [[ -n "${_KF_ON:-}" ]]; then [[ -n "$_KF_REBOOT" ]] && echo "$_KF_REBOOT"; return 0; fi
   running=$(uname -r)
   if ! mod_loaded; then
     mod_built_for "$running" && echo "модуль собран, но не загружен (поможет modprobe)" \
@@ -2143,6 +2263,7 @@ kfix_failed() {
 # уже собран: остаётся перезагрузиться
 kernel_ready_new() {
   local running newest
+  if [[ -n "${_KF_ON:-}" ]]; then [[ -n "$_KF_NEW" ]] && echo "$_KF_NEW"; return 0; fi
   running=$(uname -r); newest=$(installed_kernels | tail -1)
   [[ -n "$newest" && "$newest" != "$running" ]] || return 0
   [[ "$(printf '%s\n%s\n' "$running" "$newest" | sort -V | tail -1)" == "$newest" ]] || return 0
@@ -6054,7 +6175,7 @@ warp_backend() {
   [[ "$b" == usque ]] && echo usque || echo wg
 }
 
-warp_wg_possible()    { modprobe wireguard 2>/dev/null || [[ -d /sys/module/wireguard ]]; }
+warp_wg_possible()    { [[ -d /sys/module/wireguard ]] || modprobe wireguard 2>/dev/null; }
 # Профиль есть (wg или usque) — WARP можно включать
 warp_configured()     { [[ -f "$WARP_CONF" || -s "$USQUE_CONF" ]]; }
 warp_usque_possible() {
@@ -6542,12 +6663,22 @@ warp_health_off() {
 }
 
 # ── warpscout: поиск рабочего endpoint ────────────────────
-_warpscout_version() { "$WARPSCOUT_BIN" version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1; }
+# Запомнена в $STATE_DIR/warpscout_ver до смены бинаря: статус WARP спрашивает
+# её на каждом открытии, а запуск сканера на слабом VPS заметен
+_warpscout_version() {
+  local key k v cache="$STATE_DIR/warpscout_ver"
+  key=$(stat -c '%Y:%s:%i' "$WARPSCOUT_BIN" 2>/dev/null) || return 0
+  if read -r k v 2>/dev/null < "$cache" && [[ "$k" == "$key" && -n "$v" ]]; then echo "$v"; return 0; fi
+  v=$("$WARPSCOUT_BIN" version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)
+  [[ -n "$v" ]] && mkdir -p "$STATE_DIR" && echo "$key $v" > "$cache" 2>/dev/null
+  echo "$v"
+}
 
 # Последняя версия warpscout с GitHub — официальным установщиком (он же обновляет)
 _warpscout_install() {
   local f out
   [[ "$(go_arch)" =~ ^(amd64|arm64)$ ]] || { err "warpscout — только amd64/arm64"; return 1; }
+  rm -f "$STATE_DIR/warpscout_ver"           # запомненная версия — от прежнего бинаря
   mktmp f || return 1
   curl -4 -fsSL --max-time 60 https://raw.githubusercontent.com/vernette/warpscout/master/install.sh -o "$f" \
     || { err "Не скачался установщик warpscout (GitHub недоступен?)"; return 1; }
@@ -6578,6 +6709,7 @@ _warpscout_ready() {
 # Обновить warpscout (кнопка «Обновить скаут»): аккаунт остаётся прежним
 warpscout_update() {
   local was now
+  rm -f "$STATE_DIR/warpscout_ver"
   was=$(_warpscout_version)
   info "${was:+Сейчас warpscout $was — }ставлю последнюю версию с GitHub..."
   _warpscout_install || return 1
@@ -6647,16 +6779,22 @@ warp_obfs_line() {
 colo_label() {
   local city="" cc="" name=""
   [[ "${1:-}" =~ ^[A-Z]{3}$ ]] || { printf '%s' "${1:-}"; return 0; }
-  IFS=$'\t' read -r city cc name < <(py colo "$1" 2>/dev/null) || true
+  IFS=$'\t' read -r city cc name < <(pyc "colo-$1" "" colo "$1" 2>/dev/null) || true
   if [[ -n "$city" ]]; then printf '%s, %s (%s)' "$city" "${name:-$cc}" "$1"; else printf '%s' "$1"; fi
 }
 
-# Страна по коду: DE → «Германия (DE)»; нет в таблице — код
+# Страна по коду: DE → «Германия (DE)»; нет в таблице — код. Таблица не
+# меняется — ответ запоминается в памяти (статус WARP спрашивает его дважды)
+# и на диске (pyc): каждое открытие статуса — это был отдельный Python
+declare -gA _CC_LABEL=()
 cc_label() {
   local cc="" name=""
   [[ "${1:-}" =~ ^[A-Z]{2}$ ]] || { printf '%s' "${1:-}"; return 0; }
-  IFS=$'\t' read -r cc name < <(py colo-find "$1" 2>/dev/null) || true
-  if [[ "$cc" == "$1" && -n "$name" ]]; then printf '%s (%s)' "$name" "$1"; else printf '%s' "$1"; fi
+  if [[ -z "${_CC_LABEL[$1]:-}" ]]; then
+    IFS=$'\t' read -r cc name < <(pyc "cc-$1" "" colo-find "$1" 2>/dev/null) || true
+    if [[ "$cc" == "$1" && -n "$name" ]]; then _CC_LABEL[$1]="$name ($1)"; else _CC_LABEL[$1]=$1; fi
+  fi
+  printf '%s' "${_CC_LABEL[$1]}"
 }
 
 # Страна поиска: две буквы — запомнить (её держит и автопилот), пусто — любая,
@@ -6956,12 +7094,34 @@ warp_set_backend() {  # wg|usque — с установкой, если нужн�
   ok "Бэкенд WARP: $(warp_backend)"
 }
 
+# cdn-cgi/trace через warp0. В читающем вызове API ответ помнится 2 минуты (без
+# ответа — 30 с) для того же бэкенда и узла: экран «Туннели» ждал его каждый раз
+# до 4 с. Меню и health-check спрашивают Cloudflare сами, без памяти
+warp_trace() {
+  local ep="" l key ts="" k="" body now ttl f="$STATE_DIR/warp-trace"
+  [[ -f "$WARP_CONF" ]] && while IFS= read -r l; do
+    [[ "$l" =~ ^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*(.*)$ ]] && { ep="${BASH_REMATCH[1]}"; break; }
+  done < "$WARP_CONF"
+  key="$(warp_backend)|$ep"
+  now=${EPOCHSECONDS:-$(date +%s)}
+  if [[ -n "${API_RO:-}" && -f "$f" ]]; then
+    { read -r ts; read -r k; body=$(cat); } < "$f" 2>/dev/null
+    if [[ "$ts" =~ ^[0-9]+$ && "$k" == "$key" ]]; then
+      if [[ "$body" == *"warp="* ]]; then ttl=120; else ttl=30; fi
+      (( now - ts < ttl )) && { printf '%s\n' "$body"; return 0; }
+    fi
+  fi
+  body=$(curl -4 -s --max-time 4 --interface "$WARP_IF" https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+  { printf '%s\n%s\n%s\n' "$now" "$key" "$body" > "$f"; } 2>/dev/null || true
+  printf '%s\n' "$body"
+}
+
 warp_status() {
   local be trace st colo wip n total o cc
   be=$(warp_backend)
   echo -e "  Бэкенд    : ${W}$be${N}"
   if warp_is_up; then
-    trace=$(curl -4 -s --max-time 4 --interface "$WARP_IF" https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+    trace=$(warp_trace)
     st=$(sed -n 's/^warp=//p' <<< "$trace"); colo=$(sed -n 's/^colo=//p' <<< "$trace"); wip=$(sed -n 's/^ip=//p' <<< "$trace")
     case "$st" in
       plus) echo -e "  Туннель   : ${G}● Warp+${N}" ;;
@@ -6987,7 +7147,8 @@ warp_status() {
     else echo -e "  Обфускация: ${D}нет — чистый WireGuard${N}"; fi
     if [[ -f "$WARP_AUTOPILOT" ]]; then
       cc=$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null || true)
-      echo -e "  Автопилот : ${G}● вкл${N} ${D}${cc:+страна $(cc_label "$cc")}${cc:-любая страна}${N}"
+      if [[ -n "$cc" ]]; then echo -e "  Автопилот : ${G}● вкл${N} ${D}страна $(cc_label "$cc")${N}"
+      else echo -e "  Автопилот : ${G}● вкл${N} ${D}любая страна${N}"; fi
     else echo -e "  Автопилот : ${D}○ выкл${N}"; fi
   fi
 }
@@ -7802,7 +7963,45 @@ xray_fail() {
   return 1
 }
 xray_state_get() { sed -n "s/^$1=//p" "$XRAY_STATE" 2>/dev/null | head -1; }
-xray_tags()      { [[ -f "$XRAY_CONF" ]] && py xray-tags "$XRAY_CONF" 2>/dev/null; }
+xray_tags() {
+  [[ -f "$XRAY_CONF" ]] || return 1
+  if [[ -n "${API_RO:-}" ]]; then
+    _xray_facts; (( ${#_XF_TAGS[@]} )) && printf '%s\n' "${_XF_TAGS[@]}"; return 0
+  fi
+  py xray-tags "$XRAY_CONF" 2>/dev/null
+}
+# Сводка конфига Xray одним запуском Python (py xray-facts): балансировщик,
+# выход по умолчанию, observatory, теги и карточки выходов. Статус звал на это
+# по Python на пункт — в API и в текстовом журнале вместе больше десятка, а на
+# слабом VPS каждый ~0,1 с. В читающем вызове API (API_RO, конфиг не меняется)
+# — один раз на вызов: зови в этой оболочке до подпроцессов $(…) и конвейеров.
+# Там же — с диска (pyc), пока конфиг и список подписки те же
+_XF_ON=0 _XF_BAL=off _XF_MAIN="" _XF_OBS='{}' _XF_LINE=""
+_XF_TAGS=() _XF_OUTS=()
+_xray_facts() {
+  [[ -n "${API_RO:-}" && "$_XF_ON" == 1 ]] && return 0
+  local k v
+  _XF_ON=1 _XF_BAL=off _XF_MAIN="" _XF_OBS='{}' _XF_LINE="" _XF_TAGS=() _XF_OUTS=()
+  [[ -f "$XRAY_CONF" ]] || return 0
+  while IFS= read -r v; do
+    k=${v%%$'\t'*}; v=${v#*$'\t'}
+    case "$k" in
+      bal) _XF_BAL=$v ;; main) _XF_MAIN=$v ;; obs) _XF_OBS=$v ;; line) _XF_LINE=$v ;;
+      tag) _XF_TAGS+=("$v") ;; out) _XF_OUTS+=("$v") ;;
+    esac
+  done < <(pyc xray-facts "$XRAY_CONF $XRAY_SUB_LIST" xray-facts "$XRAY_CONF" "$XRAY_SUB_LIST" 2>/dev/null)
+  return 0
+}
+# Версия Xray (26.3.27). Запомнена в $STATE_DIR/xray_ver до смены бинаря:
+# сам Xray запускается долго, а статус спрашивает её на каждом открытии
+xray_version() {
+  local key k v cache="$STATE_DIR/xray_ver"
+  key=$(stat -c '%Y:%s:%i' "$XRAY_BIN" 2>/dev/null) || return 0
+  if read -r k v 2>/dev/null < "$cache" && [[ "$k" == "$key" && -n "$v" ]]; then echo "$v"; return 0; fi
+  v=$("$XRAY_BIN" version 2>/dev/null | head -1 | awk '{print $2}')
+  [[ -n "$v" ]] && mkdir -p "$STATE_DIR" && echo "$key $v" > "$cache" 2>/dev/null
+  echo "$v"
+}
 xray_ru_on()     { [[ -f "$XRAY_CONF" ]] && grep -q '"ruleTag": "ru-direct"' "$XRAY_CONF"; }
 
 _xray_asset() {
@@ -8080,7 +8279,8 @@ xray_balancer() {  # стратегия
 # Observatory (leastPing|leastLoad): URL / интервал / параллельная проверка выходов.
 xray_obs_on() {
   local b
-  b=$(py xray-balancer-get "$XRAY_CONF" 2>/dev/null) || return 1
+  if [[ -n "${API_RO:-}" ]]; then _xray_facts; b=$_XF_BAL
+  else b=$(py xray-balancer-get "$XRAY_CONF" 2>/dev/null) || return 1; fi
   [[ "$b" == leastPing || "$b" == leastLoad ]]
 }
 
@@ -8728,9 +8928,10 @@ xray_uninstall() {
 
 # ── Статус и диагностика ──────────────────────────────────
 xray_status() {
-  local tags=() n total name tag fail obs_line
+  local n total name tag fail t gone
   if ! xray_installed; then echo -e "  Xray      : ${D}○ не установлен${N}"; return 0; fi
-  echo -e "  Версия    : $("$XRAY_BIN" version 2>/dev/null | head -1 | awk '{print $2}')"
+  _xray_facts
+  echo -e "  Версия    : $(xray_version)"
   fail=$(xray_fail)
   if [[ "$fail" == notraffic ]]; then
     echo -e "  Туннель   : ${R}▲ включён, но через выход трафик не идёт${N} — клиенты Xray не в туннеле"
@@ -8744,16 +8945,19 @@ xray_status() {
   else
     echo -e "  Туннель   : ${D}○ выключен${N}"
   fi
-  mapfile -t tags < <(xray_tags)
-  echo -e "  Выходы    : ${W}${tags[*]:-нет}${N}"
-  echo -e "  Балансир  : $(py xray-balancer-get "$XRAY_CONF" 2>/dev/null || echo off)"
-  if xray_obs_on; then
-    obs_line=$(py xray-observatory-get "$XRAY_CONF" line 2>/dev/null) || true
-    [[ -n "$obs_line" ]] && echo -e "  Проверка  : ${W}$obs_line${N}"
+  echo -e "  Выходы    : ${W}${_XF_TAGS[*]:-нет}${N}"
+  echo -e "  Балансир  : $_XF_BAL"
+  if [[ "$_XF_BAL" == leastPing || "$_XF_BAL" == leastLoad ]] && [[ -n "$_XF_LINE" ]]; then
+    echo -e "  Проверка  : ${W}$_XF_LINE${N}"
   fi
-  (( ${#tags[@]} )) && echo -e "  По умолч. : ${W}$(py xray-main-get "$XRAY_CONF" 2>/dev/null | sed 's/^balancer$/балансировщик/')${N}"
+  if (( ${#_XF_TAGS[@]} )); then
+    if [[ "$_XF_MAIN" == balancer ]]; then echo -e "  По умолч. : ${W}балансировщик${N}"
+    else echo -e "  По умолч. : ${W}$_XF_MAIN${N}"; fi
+  fi
   xray_client_outs | while IFS='|' read -r name _ tag; do
-    echo -e "  ${D}  $name → $tag$(xray_tags | grep -qxF "$tag" || echo " (выхода нет — по умолчанию)")${N}"
+    gone=" (выхода нет — по умолчанию)"
+    for t in "${_XF_TAGS[@]}"; do [[ "$t" == "$tag" ]] && gone=""; done
+    echo -e "  ${D}  $name → $tag$gone${N}"
   done
   xray_ru_on && echo -e "  РФ-сайты  : ${G}напрямую${N}"
   xray_sub_on && xray_sub_status
@@ -12853,8 +13057,8 @@ update_changelog_fetch() {
 }
 
 update_available() {  # → версия, если новее текущей
-  local v
-  v=$(awk '{print $1; exit}' "$UPDATE_CACHE" 2>/dev/null)
+  local v=""
+  read -r v _ 2>/dev/null < "$UPDATE_CACHE" || true
   [[ "$v" =~ ^v?[0-9]+\.[0-9]+ ]] || return 1
   (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) || return 1
   echo "$v"
@@ -17139,14 +17343,41 @@ API_ARGS=()
 
 # ── JSON ──────────────────────────────────────────────────
 # Строка для py json-kv: «ключ[:тип]<TAB>значение». Типы: n число, b да/нет,
-# j готовый JSON, f содержимое файла; без типа — строка.
+# j готовый JSON, f содержимое файла; без типа — строка; списки — _kvl, _kvr.
 _kv() { printf '%s\t%s\n' "$1" "${2//[$'\n\r']/ }"; }
+# Список и таблица из stdin — одной строкой для json-kv (элементы через \x1f):
+# JSON соберёт тот же Python, что и ответ. Через «:j "$(… | py json-list)"»
+# каждый список стоил отдельного запуска Python — на слабом VPS ~0,1 с
+_kvl() {  # ключ < строки → список непустых строк
+  local kv_lines=() IFS=$'\x1f'
+  mapfile -t kv_lines
+  kv_lines=("${kv_lines[@]//[$'\r\x1f']/}")
+  printf '%s:L\t%s\n' "$1" "${kv_lines[*]}"
+}
+_kvr() {  # ключ колонка[:тип]... < строки TSV → список объектов (как py json-rows)
+  local k="$1" c kv_lines=() IFS=,
+  shift; c="$*"
+  mapfile -t kv_lines
+  kv_lines=("${kv_lines[@]//[$'\r\x1f']/}")
+  IFS=$'\x1f'
+  printf '%s:R=%s\t%s\n' "$k" "$c" "${kv_lines[*]}"
+}
 _b() { if "$@" &>/dev/null; then echo 1; else echo 0; fi; }
 # Счётчик из файла или вывода команды: не число (нет интерфейса) — 0
 _n() { local v; v=$("$@" 2>/dev/null | head -1); [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 0; }
-api_obj() { py json-kv > "$API_DATA"; }
-api_rows() { py json-rows "$@" > "$API_DATA"; }
-api_list() { py json-list > "$API_DATA"; }
+# Данные команды — строки как есть, с заголовком «#awg2-defer»: JSON из них
+# соберёт ответ (py api-envelope) тем же запуском Python. Отдельный Python на
+# данные стоил на слабом VPS ~0,1 с на команду, в пакете — на каждую
+_api_defer() {  # преобразователь [аргументы] < строки → $API_DATA
+  local IFS=$'\t' l
+  {
+    printf '#awg2-defer\t%s\n' "$*"
+    while IFS= read -r l || [[ -n "$l" ]]; do printf '%s\n' "$l"; done
+  } > "$API_DATA"
+}
+api_obj() { _api_defer json-kv; }
+api_rows() { _api_defer json-rows "$@"; }
+api_list() { _api_defer json-list; }
 
 _api_usage() { err "Использование: awg2 api $*"; return 2; }
 
@@ -17199,6 +17430,7 @@ _api_ts() {
 # ── Сводка ────────────────────────────────────────────────
 _api_status() {
   local n=0
+  _api_ro_prefetch units markers
   os_detect
   # Адрес сервера — здесь, в этой оболочке: внутри $(…) ниже кэш public_ip_cached
   # не сохраняется, и без этого адрес узнавался дважды (ip и endpoint)
@@ -17206,7 +17438,8 @@ _api_status() {
   update_check_async || true
   upstream_refresh_async || true
   country_refresh_async || true
-  server_exists && n=$(clients_tsv | grep -c . || true)
+  # Число клиентов — по секциям [Peer], без разбора конфига Python'ом
+  server_exists && n=$(grep -ciE '^[[:space:]]*\[[[:space:]]*peer[[:space:]]*\][[:space:]]*(#.*)?$' "$SERVER_CONF" || true)
   {
     _kv version "$VERSION_SHOW"; _kv api:n "$API_VERSION"
     _kv channel "$UPDATE_CHANNEL"; _kv update "$(update_available || true)"
@@ -17268,6 +17501,7 @@ _api_server() {
   shift || true
   case "$a" in
     info)
+      _api_ro_prefetch markers
       # Поддержка 3.1 — из кэша (модуль, tools и сборка в памяти не менялись):
       # server info зовут почти все экраны бота и панели, а проба на сервере
       # 2.0 — это пробный интерфейс на каждый вызов. Сервера ещё нет — мастеру
@@ -17308,8 +17542,8 @@ _api_server() {
             _kv proto "$(server_proto)"; _kv mtu:n "$(conf_iface_get MTU)"
             _kv clients:n "$(client_files | grep -c . || true)"
             while IFS=$'\t' read -r k v; do _kv "values.$k" "$v"; done <<< "$PARAMS_KEYS"
-            _kv errors:j "$(py json-list <<< "$PARAMS_ERR")"; _kv warnings:j "$(py json-list <<< "$PARAMS_WARN")"
-            _kv changed:j "$(py json-list <<< "$PARAMS_CHANGED")"; _kv breaking:j "$(py json-list <<< "$PARAMS_BREAKING")"
+            _kvl errors <<< "$PARAMS_ERR"; _kvl warnings <<< "$PARAMS_WARN"
+            _kvl changed <<< "$PARAMS_CHANGED"; _kvl breaking <<< "$PARAMS_BREAKING"
           } | api_obj ;;
         gen)
           [[ "${1:-pro}" =~ ^(lite|pro)$ ]] || { _api_usage "server params gen [lite|pro]"; return; }
@@ -17318,7 +17552,7 @@ _api_server() {
             while IFS=$'\t' read -r k v; do [[ -n "$k" ]] && _kv "values.$k" "$v"; done <<< "$PARAMS_GEN"; } | api_obj ;;
         set)
           server_params_set "$@" || return 1
-          { _kv changed:j "$(py json-list <<< "$PARAMS_CHANGED")"; _kv breaking:j "$(py json-list <<< "$PARAMS_BREAKING")"
+          { _kvl changed <<< "$PARAMS_CHANGED"; _kvl breaking <<< "$PARAMS_BREAKING"
             _kv clients:n "$PARAMS_CLIENTS"; } | api_obj ;;
         *) _api_usage "server params [check|gen [lite|pro]|set [force]] [Ключ=значение...]" ;;
       esac ;;
@@ -17346,7 +17580,7 @@ _api_module() {
   case "$a" in
     report)
       {
-        _kv kernel "$(uname -r)"; _kv kernels:j "$(installed_kernels | py json-list)"
+        _kv kernel "$(uname -r)"; installed_kernels | _kvl kernels
         _kv module "$(mod_tag)"; _kv tools "$(tools_tag)"; _kv loaded:b "$(_b mod_loaded)"
         _kv module_update "$(mod_update_available)"; _kv tools_update "$(tools_update_available)"
         _kv module_latest "$(upstream_latest mod)"; _kv tools_latest "$(upstream_latest tools)"
@@ -17364,7 +17598,8 @@ _api_module() {
       ok "Модуль: $(upstream_latest mod), tools: $(upstream_latest tools)" ;;
     tags)
       upstream_tags "$MOD_REPO" | head -15 | api_list
-      [[ -s "$API_DATA" && "$(cat "$API_DATA")" != "[]" ]] || { err "Список тегов не получен (нет доступа к github.com)"; return 1; } ;;
+      # Пустой список — только заголовок данных
+      (( $(grep -c . "$API_DATA") > 1 )) || { err "Список тегов не получен (нет доступа к github.com)"; return 1; } ;;
     update)
       local tag="" force=""
       for f in "$@"; do if [[ "$f" == force ]]; then force=force; else tag="$f"; fi; done
@@ -17424,7 +17659,7 @@ _api_clients_del() {
     if [[ -z "$pub" ]]; then warn "Нет клиента: $n"; continue; fi
     client_delete "$pub" && gone+=("$n")
   done
-  printf '%s\n' "${gone[@]}" | py json-list > "$API_DATA"
+  printf '%s\n' "${gone[@]}" | api_list
   (( ${#gone[@]} )) || { err "Никого не удалил"; return 1; }
 }
 
@@ -17585,7 +17820,7 @@ _api_traffic() {
 # ── Диагностика ───────────────────────────────────────────
 _api_diag() {
   case "${1:-}" in
-    status) do_status ;;
+    status) _api_ro_prefetch units markers; do_status ;;
     domains) domains_check "$([[ "${2:-}" == ru ]] && echo ru || echo world)" ;;
     sniff-list) _sniff_candidates | api_rows name endpoint ;;
     sniff)
@@ -17599,7 +17834,7 @@ _api_diag() {
       if ! rows=$(diag_route "$2" "$3"); then printf '%s\n' "$rows"; return 1; fi
       { _kv client "$2"; _kv input "$3"
         _kv ip "$(clients_name_ip | awk -F'|' -v n="$2" '$1 == n {print $2; exit}')"
-        _kv rows:j "$(printf '%s\n' "$rows" | py json-rows ip kind dev note)"; } | api_obj ;;
+        printf '%s\n' "$rows" | _kvr rows ip kind dev note; } | api_obj ;;
     *) _api_usage "diag status|domains world|ru|sniff-list|sniff ИМЯ|dpi-hint|route КЛИЕНТ АДРЕС" ;;
   esac
 }
@@ -17662,6 +17897,7 @@ _api_tunnels() {
   local file name ip on
   case "${1:-}" in
     status|"")
+      _api_ro_prefetch units
       { _kv warp "$(_api_tun warp_is_up "$WARP_CONF" "$USQUE_CONF")"
         _kv xray "$(_api_tun xray_is_up "$XRAY_CONF")"
         _kv tun2socks "$(_api_tun t2s_is_up "$T2S_CONF")"
@@ -17673,11 +17909,11 @@ _api_tunnels() {
         _kv fail_block:b "$(_b tunfail_any_block)"
         _kv held "$(for n in $TUNFAIL_NAMES; do tunfail_held "$n" && tunfail_label "$n"; done | paste -sd, -)"
         # Счётчики интерфейсов туннелей (для карточек и сводки панели): есть — поднят
-        _kv ifs:j "$(for i in "$WARP_IF" "$XRAY_IF" "$T2S_IF"; do
-                      [[ -r "/sys/class/net/$i/statistics/rx_bytes" ]] || continue
-                      printf '%s\t%s\t%s\n' "$i" "$(_n cat "/sys/class/net/$i/statistics/rx_bytes")" \
-                        "$(_n cat "/sys/class/net/$i/statistics/tx_bytes")"
-                    done | py json-rows iface rx:n tx:n)"; } | api_obj ;;
+        for i in "$WARP_IF" "$XRAY_IF" "$T2S_IF"; do
+          [[ -r "/sys/class/net/$i/statistics/rx_bytes" ]] || continue
+          printf '%s\t%s\t%s\n' "$i" "$(_n cat "/sys/class/net/$i/statistics/rx_bytes")" \
+            "$(_n cat "/sys/class/net/$i/statistics/tx_bytes")"
+        done | _kvr ifs iface rx:n tx:n; } | api_obj ;;
     panic) tunnels_panic_reset quiet; ok "Туннели выключены — клиенты идут напрямую" ;;
     clients)
       case "${2:-}" in
@@ -17710,6 +17946,9 @@ _api_warp() {
   be=$(warp_backend)
   case "$a" in
     status)
+      _api_ro_prefetch units
+      # Подпись страны — в этой оболочке: её же спросит текстовый журнал
+      [[ -s "$WARP_SCOUT_COUNTRY" ]] && cc_label "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)" >/dev/null
       { _kv backend "$be"; _kv up:b "$(_b warp_is_up)"
         _kv configured:b "$(_b warp_configured)"
         _kv failed:b "$(_b test -f "$WARP_STATE.failed")"
@@ -17774,18 +18013,19 @@ _api_xray() {
   shift || true
   case "$a" in
     status)
-      { _kv installed:b "$(_b xray_installed)"; _kv up:b "$(_b xray_is_up)"
-        _kv version "$("$XRAY_BIN" version 2>/dev/null | head -1 | awk '{print $2}')"
+      local inst=0 bal=off main="" obs='{}' outs=()
+      # Конфиг — один Python на весь статус (и на текстовый журнал после него)
+      _api_ro_prefetch clients; _xray_facts
+      if xray_installed; then inst=1 bal=$_XF_BAL main=$_XF_MAIN obs=$_XF_OBS outs=("${_XF_OUTS[@]}"); fi
+      { _kv installed:b "$inst"; _kv up:b "$(_b xray_is_up)"
+        _kv version "$(xray_version)"
         _kv mode "$(xray_state_get tun_mode)"
-        _kv tags:j "$(xray_tags | py json-list)"
-        _kv balancer "$(xray_installed && py xray-balancer-get "$XRAY_CONF" 2>/dev/null || echo off)"
-        _kv main "$(xray_installed && py xray-main-get "$XRAY_CONF" 2>/dev/null)"
-        _kv obs:j "$(xray_installed && py xray-observatory-get "$XRAY_CONF" 2>/dev/null || echo '{}')"
-        _kv per_client:b "$(xray_installed && _b xray_tun_supported || echo 0)"
-        _kv clients:j "$(xray_client_outs | py json-rows name ip out)"
+        printf '%s\n' "${_XF_TAGS[@]}" | _kvl tags
+        _kv balancer "$bal"; _kv main "$main"; _kv obs:j "$obs"
+        _kv per_client:b "$( (( inst )) && _b xray_tun_supported || echo 0)"
+        xray_client_outs | tr '|' '\t' | _kvr clients name ip out
         # Выходы для карточек: протокол, защита, транспорт, адрес
-        _kv outs:j "$({ xray_installed && py xray-outs "$XRAY_CONF" "$XRAY_SUB_LIST" 2>/dev/null; } \
-                      | py json-rows tag proto sec net host port:n name)"
+        printf '%s\n' "${outs[@]}" | _kvr outs tag proto sec net host port:n name
         _kv ru:b "$(_b xray_ru_on)"; _kv fail "$(xray_fail)"; _kv sub:b "$(_b xray_sub_on)"; } | api_obj
       xray_status ;;
     # Трафик через выход работающего Xray (бот: выход отвалился на ходу).
@@ -17879,11 +18119,12 @@ _api_exits() {
   shift || true
   case "$a" in
     status)
+      _api_ro_prefetch units
       { _kv up:b "$(_b exits_is_up)"; _kv mode "$(exits_state_get mode)"; _kv new "$(exits_new_get)"
         _kv balancer "$(exits_state_get balancer)"; _kv single "$(exits_state_get single_exit)"
-        _kv order:j "$(exits_order | py json-list)"; _kv active "$(exits_is_up && exits_shared_now)"
+        exits_order | _kvl order; _kv active "$(exits_is_up && exits_shared_now)"
         _kv watch:b "$(_b unit_active "$EXITS_HEALTH_TIMER")"; _kv block:b "$(_b tunfail_block exits)"
-        _kv nodes:j "$(exits_node_rows | py json-rows name up:b endpoint hs:n rx:n tx:n proto health since:n why)"; } | api_obj
+        exits_node_rows | _kvr nodes name up:b endpoint hs:n rx:n tx:n proto health since:n why || true; } | api_obj
       # Проверка выхода в интернет через каждую ноду (до 5 с на ноду) — только по
       # «exits status check», для экрана exit-нод: список клиентов, обзор и туннели
       # зовут status на каждом открытии и ждать её не должны
@@ -17951,8 +18192,8 @@ _api_rudirect() {
         _kv ru:n "${e[0]:-0}"; _kv mine:n "${e[1]:-0}"; _kv excl:n "${e[2]:-0}"
         _kv updated:n "$(_rud_get UPDATED)"; _kv src "$(_rud_get SRC)"; _kv error "$(_rud_get ERROR)"
         _kv packets:n "${p:-0}"; _kv bytes:n "${b:-0}"
-        _kv direct:j "$(rudirect_list direct | py json-list)"
-        _kv tunnel:j "$(rudirect_list tunnel | py json-list)"
+        rudirect_list direct | _kvl direct
+        rudirect_list tunnel | _kvl tunnel
         _kv xray_ru:b "$(_b xray_ru_on)"; _kv tg:b "$(_b rudirect_tg_on)"
         _kv abroad "$(rudirect_abroad || true)"; } | api_obj ;;
     on) rudirect_enable ;;
@@ -18019,8 +18260,8 @@ _api_dns() {
       { _kv installed:b "$(_b dns_installed)"; _kv running:b "$(_b dns_running)"
         _kv intercept:b "$(_b dns_rules_ok)"
         _kv upstream "$(sed -n 's/^server_names[[:space:]]*=[[:space:]]*//p' "$DNS_PROXY_CONF" 2>/dev/null | tr -d "[]'\"" | head -1)"
-        _kv presets:j "$(for i in "${DNS_PRESETS[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | py json-rows names label)"
-        _kv popular:j "$(for i in "${DNS_POPULAR[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | py json-rows name label)"
+        for i in "${DNS_PRESETS[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | _kvr presets names label
+        for i in "${DNS_POPULAR[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | _kvr popular name label
       } | api_obj
       dns_status ;;
     install) dns_install "${1:-}" ;;
@@ -18052,13 +18293,13 @@ _api_wgobf() {
           _kv route "$(r=$(wgobf_get ROUTE); echo "${r:-direct}")"
           _kv warp "$(if warp_is_up; then echo up; elif warp_configured; then echo off; else echo none; fi)"
           _kv xray "$(if ! xray_installed; then echo none; elif xray_is_up; then echo up; else echo off; fi)"
-          _kv xray_tags:j "$({ xray_installed && xray_tun_supported && xray_tags; } | py json-list)"
+          { xray_installed && xray_tun_supported && xray_tags; } | _kvl xray_tags
           _kv exits "$(if [[ -z "$(exits_nodes)" ]]; then echo none; elif exits_is_up; then echo up; else echo off; fi)"
-          _kv exit_nodes:j "$(exits_nodes | py json-list)"
+          exits_nodes | _kvl exit_nodes
           # Основной профиль (max-dummy, idle-timeout), профили, профиль новых и IPv6 в туннеле
           _wgobf_preset main; _kv dummy:n "$PP_DUMMY"; _kv idle:n "$PP_IDLE"
           _kv default "$(wgobf_default_preset)"; _kv ph_version "$WGOBF_PH_VERSION"
-          _kv presets:j "$(_api_wgobf_presets "$uout" | py json-rows name port:n masking obfb:n dummy:n idle:n engine running:b clients:n ufw)"
+          _api_wgobf_presets "$uout" | _kvr presets name port:n masking obfb:n dummy:n idle:n engine running:b clients:n ufw
           _kv ipv6:b "$([[ "$(wgobf_get IPV6)" == 1 ]] && echo 1 || echo 0)"; _kv net6 "$(wgobf_get NET6)"
           _kv ipv6_why "$(wgobf_ipv6_why 2>/dev/null || true)"
         fi; } | api_obj
@@ -18109,9 +18350,9 @@ _api_wgobf() {
       wgobf_bundle_fresh "$name" || return 1
       { _kv name "$name"; _kv dir "$dir"; _kv phobos:f "$dir/phobos-link.txt"
         _kv preset "$(wgobf_client_preset "$name")"; _kv pub "$(wgobf_client_pub "$name")"
-        _kv files:j "$(for f in wg.conf obfuscator.conf wg-direct.conf phobos.conf keenetic.txt README.txt install-linux.sh; do
-                          [[ -f "$dir/$f" ]] && printf '%s\t%s\n' "$f" "$dir/$f"
-                        done | py json-rows name path)"; } | api_obj ;;
+        for f in wg.conf obfuscator.conf wg-direct.conf phobos.conf keenetic.txt README.txt install-linux.sh; do
+          if [[ -f "$dir/$f" ]]; then printf '%s\t%s\n' "$f" "$dir/$f"; fi
+        done | _kvr files name path; } | api_obj ;;
     restart) wgobf_installed || { err "WG + обфускатор не установлен"; return 1; }
              wgobf_restart && ok "Перезапущено" ;;
     masking) wgobf_set_masking "${1:-}" ;;
@@ -18260,8 +18501,8 @@ _api_web() {
         if web_installed; then
           _kv url "$(web_url)"; _kv user "$(web_conf_get WEB_USER)"; _kv port:n "$(web_conf_get WEB_PORT)"
           # Доступ: all | ip | vpn, список адресов и адрес панели изнутри VPN
-          _kv access "$(web_access_mode)"; _kv allow:j "$(web_access_allow | py json-list)"
-          _kv vpn_url "$(web_vpn_url 2>/dev/null)"; _kv vpn_nets:j "$(web_vpn_nets | py json-list)"
+          _kv access "$(web_access_mode)"; web_access_allow | _kvl allow
+          _kv vpn_url "$(web_vpn_url 2>/dev/null)"; web_vpn_nets | _kvl vpn_nets
         fi
         _kv cert:b "$(_b cert_installed)"; _kv cert_name "$(cert_get name)"; _kv cert_expires:n "$(cert_expires)"
       } | api_obj ;;
@@ -18302,10 +18543,10 @@ _api_antiscan() {
         _kv v4:n "${e[0]:-0}"; _kv v6:n "${e[1]:-0}"
         _kv updated:n "$(_antiscan_get UPDATED)"; _kv error "$(_antiscan_get ERROR)"
         _kv dropped:n "$( (( on )) && antiscan_dropped || echo 0)"
-        _kv lists:j "$(_api_antiscan_lists | py json-rows id name on:b entries:n)"
-        _kv top:j "$( (( on )) && antiscan_top 5 | py json-rows packets:n net org || echo '[]')"
-        _kv allow:j "$(_antiscan_allow_rows | py json-list)"
-        _kv ssh:j "$(_antiscan_ssh_peers | py json-list)"
+        _api_antiscan_lists | _kvr lists id name on:b entries:n
+        if (( on )); then antiscan_top 5 | _kvr top packets:n net org; else _kv top:j '[]'; fi
+        _antiscan_allow_rows | _kvl allow
+        _antiscan_ssh_peers | _kvl ssh || true
       } | api_obj ;;
     on) antiscan_enable ;;
     off) antiscan_disable ;;
@@ -18542,11 +18783,106 @@ _api_job() {
   esac
 }
 
+# ── Пакет ─────────────────────────────────────────────────
+# Несколько читающих команд за один запуск: awg2 api batch КОМАНДА -- КОМАНДА...
+# Запуск awg2 (разбор скрипта, обслуживание, Python для ответа) дороже самих
+# сводок: на одноядерном VPS обзор из 8 отдельных вызовов ждал 4,6 с, из них
+# 3,4 с — запуски. В пакете это раз на всех; команды идут параллельно, каждая
+# в своей копии процесса — со своими данными, журналом и временными файлами.
+# data — список ответов в том же виде, что у отдельных вызовов.
+# Команды пакета — подряд в BATCH_ARGS, k-я — с BATCH_OFF[k], BATCH_LEN[k] слов
+BATCH_ARGS=() BATCH_OFF=() BATCH_LEN=()
+_api_batch_cmds() {
+  local a i=0 start=0
+  BATCH_ARGS=() BATCH_OFF=() BATCH_LEN=()
+  for a in "$@" --; do
+    if [[ "$a" == -- ]]; then
+      (( i > start )) && { BATCH_OFF+=("$start"); BATCH_LEN+=("$(( i - start ))"); }
+      start=$i
+    else
+      BATCH_ARGS+=("$a"); i=$(( i + 1 ))
+    fi
+  done
+}
+
+_api_batch_readonly() {  # пакет — без очереди, только если в нём одно чтение
+  local k args=()
+  _api_batch_cmds "$@"
+  (( ${#BATCH_OFF[@]} )) || return 0     # пустой — подсказка сразу, очередь не нужна
+  for k in "${!BATCH_OFF[@]}"; do
+    args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
+    [[ "${args[0]}" == batch ]] && return 1
+    _api_readonly "${args[@]}" || return 1
+  done
+}
+
+_api_batch() {
+  local dir k n rc triples=() args=()
+  _api_batch_cmds "$@"
+  (( ${#BATCH_OFF[@]} )) || { _api_usage "batch КОМАНДА [аргументы] [-- КОМАНДА...]"; return; }
+  _api_batch_readonly "$@" || { err "В пакете — только читающие команды"; return 2; }
+  mktmp dir -d || return 1
+  # Службы и метки конфига — один раз на все команды пакета; сводка и server
+  # info вместе — и ядро с модулем (иначе обе считали бы его сами); статусы
+  # Xray и WARP — и список клиентов
+  local need=(markers) all=" ${BATCH_ARGS[*]} "
+  [[ "$all" == *" status "* || "$all" == *" tunnels status "* || "$all" == *" exits status "* || "$all" == *" warp status "* ]] \
+    && need+=(units)
+  [[ "$all" == *" xray status "* || "$all" == *" warp status "* ]] && need+=(clients)
+  [[ "$all" == *" status "* && "$all" == *" server info "* ]] && need+=(kernel)
+  _api_ro_prefetch "${need[@]}"
+  for k in "${!BATCH_OFF[@]}"; do
+    args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
+    (
+      _TMP_PATHS=(); trap _cleanup_tmp EXIT       # свои временные файлы — свои, общие не трогать
+      API_DATA="$dir/$k.data"; : > "$API_DATA"
+      exec >"$dir/$k.log" 2>&1
+      api_dispatch "${args[@]}"
+      echo "$?" > "$dir/$k.rc"
+    ) &
+  done
+  wait
+  for (( n = 0; n < ${#BATCH_OFF[@]}; n++ )); do
+    rc=1; read -r rc 2>/dev/null < "$dir/$n.rc"
+    triples+=("${rc:-1}" "$dir/$n.data" "$dir/$n.log")
+  done
+  # Список ответов собирает тот же Python, что и весь ответ (api-envelope)
+  _api_defer batch-env "${triples[@]}" < /dev/null
+}
+
+# ── Где время у команды ───────────────────────────────────
+# awg2 api profile КОМАНДА... — та же читающая команда под трассировкой bash;
+# data: всё время, функции по времени (вместе с вложенными) и самые долгие
+# шаги — только имя программы и функция, без аргументов (там бывают адреса и
+# имена). Трассировка сама замедляет в 1,5–2 раза: важен порядок, не цифры
+_api_profile() {
+  local tr out rc t0
+  (( $# )) || { _api_usage "profile КОМАНДА [аргументы]"; return; }
+  [[ "$1" == profile || "$1" == batch ]] && { err "profile — одна команда"; return 2; }
+  _api_readonly "$@" || { err "profile — только читающие команды"; return 2; }
+  mktmp tr || return 1
+  mktmp out || return 1
+  t0=$EPOCHREALTIME
+  (
+    _TMP_PATHS=(); trap _cleanup_tmp EXIT
+    API_DATA="$out"
+    exec 9>"$tr" >/dev/null 2>&1
+    BASH_XTRACEFD=9
+    PS4='+${EPOCHREALTIME} ${FUNCNAME[*]}|'
+    set -x
+    api_dispatch "$@"
+  )
+  rc=$?
+  py trace-profile "$tr" "$t0" "$EPOCHREALTIME" "$rc" > "$API_DATA"
+}
+
 # ── Диспетчер ─────────────────────────────────────────────
 # Команды только для чтения идут мимо очереди: сводка не должна ждать,
 # пока задача собирает модуль.
 _api_readonly() {
   local a="${1:-}" b="${2:-}" c="${3:-}"
+  [[ "$a" == batch ]] && { _api_batch_readonly "${@:2}"; return; }
+  [[ "$a" == profile ]] && { [[ "$b" != profile && "$b" != batch ]] && _api_readonly "${@:2}"; return; }
   # Разделы, где всё — чтение (задача job start сама идёт через замок, когда запустится)
   case "$a" in status|version|help|mimicry|log|job|diag) return 0 ;; esac
   # Дальше — точные команды по словам, а не маски по строке: лишнее слово в
@@ -18629,6 +18965,8 @@ api_dispatch() {
     uninstall) _api_uninstall "$@" ;;
     log) _api_log "$@" ;;
     job) _api_job "$@" ;;
+    batch) _api_batch "$@" ;;
+    profile) _api_profile "$@" ;;
     help)
       echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
       echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock rudirect amnezia country uninstall log job version"
@@ -18689,6 +19027,7 @@ api_main() {
     rudirect_watchdog || true
     tunfail_watchdog || true
     if _api_readonly "${API_ARGS[@]}"; then
+      API_RO=1
       api_dispatch "${API_ARGS[@]}" || rc=$?
     else
       _api_lock "${API_ARGS[*]}" || rc=$?
@@ -20647,7 +20986,7 @@ if __name__ == "__main__":
 '
 # CPS_GENERATOR_END v2
 
-_PY_HELPER_SUM=eb0d2753e92607ce
+_PY_HELPER_SUM=8c3460877fda6bc2
 IFS= read -r -d '' _PY_HELPER <<'__AWG2_PY_HELPER__' || true
 """Встроенный помощник awg2: разбор и атомарная правка конфигов, JSON Xray,
 расчёты подсетей, разбор pcap. Вызывается как `py <команда> [аргументы]`.
@@ -20659,6 +20998,7 @@ IFS= read -r -d '' _PY_HELPER <<'__AWG2_PY_HELPER__' || true
 import base64
 import difflib
 import importlib
+import io
 import json
 import os
 import re
@@ -22574,20 +22914,56 @@ def cmd_xray_tags(path):
         print(t)
 
 
-def cmd_xray_outs(path, names=""):
+def _xray_out_rows(conf, names=""):
     """Выходы для карточек панели: тег, протокол, защита, транспорт, адрес, порт,
-    имя (у выходов подписки — из неё) (TSV)."""
+    имя (у выходов подписки — из неё) — строки TSV."""
     clean = lambda v: str(v).replace("\t", " ").replace("\n", " ")  # noqa: E731
     known = _sub_names(names) if names else {}
-    for o in jload(path).get("outbounds", []):
+    rows = []
+    for o in conf.get("outbounds", []):
         if not o.get("tag") or o.get("protocol") in SKIP_PROTO:
             continue
         st, sets = o.get("streamSettings") or {}, o.get("settings") or {}
         srv = (sets.get("vnext") or sets.get("servers") or [sets])[0] or {}
         port = srv.get("port") or 0
-        print("\t".join(clean(v) for v in (o["tag"], o.get("protocol", ""), st.get("security") or "none",
-                                          st.get("network") or "tcp", srv.get("address", ""),
-                                          port if isinstance(port, int) else 0, known.get(o["tag"], ""))))
+        rows.append("\t".join(clean(v) for v in (o["tag"], o.get("protocol", ""), st.get("security") or "none",
+                                                st.get("network") or "tcp", srv.get("address", ""),
+                                                port if isinstance(port, int) else 0, known.get(o["tag"], ""))))
+    return rows
+
+
+def cmd_xray_outs(path, names=""):
+    """Выходы для карточек панели (TSV, см. _xray_out_rows)."""
+    for row in _xray_out_rows(jload(path), names):
+        print(row)
+
+
+def cmd_xray_facts(path, names=""):
+    """Сводка конфига Xray одним запуском — для статуса (API и меню), который
+    звал на это по Python на каждый пункт: строки «ключ<TAB>значение»:
+    bal — балансировщик, main — выход по умолчанию, obs — observatory (JSON),
+    line — он же одной строкой, tag — выход (по строке на каждый), out —
+    карточка выхода (TSV). Пункт, который не прочитался, пропущен: оболочка
+    подставит то же, что при сбое отдельной команды."""
+    try:
+        conf = jload(path)
+    except (OSError, ValueError):
+        sys.exit(1)
+    one = lambda v: str(v).replace("\n", " ")  # noqa: E731
+    out = []
+    for key, fn in (("bal", lambda: _xray_balancer(conf)), ("main", lambda: _xray_main(conf)),
+                    ("obs", lambda: json.dumps(_obs_info(conf), ensure_ascii=False)),
+                    ("line", lambda: _obs_line(_obs_info(conf)))):
+        try:
+            out.append("%s\t%s" % (key, one(fn())))
+        except Exception:  # noqa: BLE001 — как упавшая отдельная команда
+            pass
+    for key, fn in (("tag", lambda: proxy_tags(conf)), ("out", lambda: _xray_out_rows(conf, names))):
+        try:
+            out += ["%s\t%s" % (key, one(v)) for v in fn()]
+        except Exception:  # noqa: BLE001
+            pass
+    print("\n".join(out))
 
 
 # ── Подписка ──────────────────────────────────────────────
@@ -23050,9 +23426,19 @@ def cmd_xray_balancer(path, strategy):
     jsave(path, conf)
 
 
+def _xray_balancer(conf):
+    b = conf.get("routing", {}).get("balancers") or []
+    return b[0].get("strategy", {}).get("type", "random") if b else "off"
+
+
 def cmd_xray_balancer_get(path):
-    b = jload(path).get("routing", {}).get("balancers") or []
-    print(b[0].get("strategy", {}).get("type", "random") if b else "off")
+    print(_xray_balancer(jload(path)))
+
+
+def _obs_line(info):
+    host = info["probeUrl"].split("://", 1)[-1][:40]
+    extra = " · параллельно" if info["enableConcurrency"] else ""
+    return "%s · %s%s" % (info["probeInterval"], host, extra)
 
 
 def cmd_xray_observatory_get(path, fmt="json"):
@@ -23063,9 +23449,7 @@ def cmd_xray_observatory_get(path, fmt="json"):
                               1 if info["enableConcurrency"] else 0))
         return
     if fmt == "line":
-        host = info["probeUrl"].split("://", 1)[-1][:40]
-        extra = " · параллельно" if info["enableConcurrency"] else ""
-        print("%s · %s%s" % (info["probeInterval"], host, extra))
+        print(_obs_line(info))
         return
     if fmt != "json":
         die("формат: json|shell|line")
@@ -23208,9 +23592,13 @@ def cmd_xray_main(path, tag):
     jsave(path, conf)
 
 
+def _xray_main(conf):
+    rule = _xray_main_rule(conf.get("routing", {}).get("rules", []))
+    return "balancer" if rule and rule.get("balancerTag") else (rule or {}).get("outboundTag", "")
+
+
 def cmd_xray_main_get(path):
-    rule = _xray_main_rule(jload(path).get("routing", {}).get("rules", []))
-    print("balancer" if rule and rule.get("balancerTag") else (rule or {}).get("outboundTag", ""))
+    print(_xray_main(jload(path)))
 
 
 def cmd_xray_prepare(path, mode, peers=""):
@@ -23400,7 +23788,13 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _typed(val, typ):
-    """Значение по типу ключа: s строка, n число, b да/нет, j JSON, f файл."""
+    """Значение по типу ключа: s строка, n число, b да/нет, j JSON, f файл;
+    L — список строк, R=колонки — список объектов (строки TSV): элементы через
+    \\x1f (_kvl, _kvr) — без отдельного Python на список, как с py json-list."""
+    if typ == "L":
+        return [x for x in val.split(KV_SEP) if x]
+    if typ.startswith("R="):
+        return _rows([_split_key(c) for c in typ[2:].split(",")], val.split(KV_SEP))
     if typ == "n":
         try:
             return int(val)
@@ -23427,9 +23821,23 @@ def _stdin_lines():
     return [l[:-1] if l.endswith("\r") else l for l in sys.stdin.read().split("\n")]
 
 
+KV_SEP = "\x1f"             # разделитель элементов в значениях L и R= (json-kv)
+
+
 def _split_key(key):
     name, _, typ = key.partition(":")
     return name, typ or "s"
+
+
+def _rows(spec, lines):
+    rows = []
+    for line in lines:
+        if not line:
+            continue
+        vals = line.split("\t")
+        vals += [""] * (len(spec) - len(vals))
+        rows.append({name: _typed(v, typ) for (name, typ), v in zip(spec, vals)})
+    return rows
 
 
 def cmd_json_kv():
@@ -23512,15 +23920,7 @@ def cmd_dns_check(path, *names):
 
 def cmd_json_rows(*cols):
     """Строки TSV → список объектов по колонкам «имя[:тип]»."""
-    spec = [_split_key(c) for c in cols]
-    rows = []
-    for line in _stdin_lines():
-        if not line:
-            continue
-        vals = line.split("\t")
-        vals += [""] * (len(spec) - len(vals))
-        rows.append({name: _typed(v, typ) for (name, typ), v in zip(spec, vals)})
-    print(json.dumps(rows, ensure_ascii=False))
+    print(json.dumps(_rows([_split_key(c) for c in cols], _stdin_lines()), ensure_ascii=False))
 
 
 def cmd_json_list():
@@ -24313,12 +24713,81 @@ def cmd_tg_targets(conf, admins_json):
 
 
 def cmd_api_envelope(rc, data_file, log_file):
+    print(json.dumps(_api_envelope(rc, data_file, log_file), ensure_ascii=False))
+
+
+def cmd_trace_profile(path, t0, t1, rc):
+    """Трассировка bash (PS4 «+ВРЕМЯ СТЕК_ФУНКЦИЙ|команда») → где время:
+    функции — с вложенными, шаги — имя программы без аргументов."""
+    ev = []
     try:
-        raw = read(data_file).strip()
+        with open(path, errors="replace") as f:
+            for line in f:
+                m = re.match(r"^\++(\d+\.\d+) ([^|]*)\|(.*)$", line.rstrip("\n"))
+                if m:
+                    ev.append((float(m.group(1)), m.group(2).split(), m.group(3)))
+    except OSError:
+        pass
+    ev.sort(key=lambda e: e[0])
+    end = float(t1)
+    incl, steps = {}, {}
+    for i, (t, stack, cmd) in enumerate(ev):
+        d = ((ev[i + 1][0] if i + 1 < len(ev) else end) - t) * 1000
+        for fn in set(stack):
+            if fn not in ("main", "api_dispatch", "source"):
+                incl[fn] = incl.get(fn, 0.0) + d
+        word = (cmd.split() or [""])[0].strip("'\"")
+        if not re.fullmatch(r"[\w.:-]{1,40}", word) or "=" in word:
+            word = "…"
+        key = (word, stack[0] if stack else "")
+        steps[key] = steps.get(key, 0.0) + d
+    funcs = sorted(incl.items(), key=lambda x: -x[1])[:14]
+    top = sorted(steps.items(), key=lambda x: -x[1])[:10]
+    print(json.dumps({"total": round((end - float(t0)) * 1000), "rc": int(rc), "n": len(ev),
+                      "funcs": [{"fn": fn, "ms": round(ms)} for fn, ms in funcs],
+                      "steps": [{"cmd": w, "fn": fn, "ms": round(ms)} for (w, fn), ms in top]}, ensure_ascii=False))
+
+
+def cmd_api_data(data_file):
+    """Данные команды из её файла — готовым JSON (в том числе отложенные, «#awg2-defer»)."""
+    print(json.dumps(_api_envelope("0", data_file, os.devnull)["data"], ensure_ascii=False))
+
+
+def cmd_api_batch_env(*triples):
+    """Ответы команд пакета (код, файл данных, файл журнала)... → список."""
+    print(json.dumps([_api_envelope(*triples[i:i + 3]) for i in range(0, len(triples) - 2, 3)], ensure_ascii=False))
+
+
+_DEFER = "#awg2-defer\t"
+_DEFER_FN = {"json-kv": "cmd_json_kv", "json-rows": "cmd_json_rows", "json-list": "cmd_json_list",
+             "batch-env": "cmd_api_batch_env"}
+
+
+def _deferred(raw):
+    """«#awg2-defer<TAB>преобразователь<TAB>аргументы…» и строки → данные: JSON
+    собирается здесь, тем же запуском, что и ответ (api_obj, api_rows, api_list)."""
+    head, _, body = raw.partition("\n")
+    parts = head.split("\t")[1:]
+    fn = globals().get(_DEFER_FN.get(parts[0] if parts else "", ""))
+    if fn is None:
+        return None
+    old_in, old_out = sys.stdin, sys.stdout
+    sys.stdin, sys.stdout = io.StringIO(body), io.StringIO()
+    try:
+        fn(*parts[1:])
+        out = sys.stdout.getvalue()
+    finally:
+        sys.stdin, sys.stdout = old_in, old_out
+    return json.loads(out)
+
+
+def _api_envelope(rc, data_file, log_file):
+    try:
+        raw = read(data_file)
     except OSError:
         raw = ""
     try:
-        data = json.loads(raw) if raw else None
+        data = _deferred(raw) if raw.startswith(_DEFER) else (json.loads(raw.strip()) if raw.strip() else None)
     except ValueError:
         data = None
     try:
@@ -24330,8 +24799,7 @@ def cmd_api_envelope(rc, data_file, log_file):
     if rc != "0":
         errs = [l.strip()[1:].strip() for l in log.splitlines() if l.strip().startswith("×")]
         error = errs[-1] if errs else (log.splitlines()[-1].strip() if log else "код %s" % rc)
-    print(json.dumps({"ok": rc == "0", "rc": int(rc), "data": data, "log": log, "error": error},
-                     ensure_ascii=False))
+    return {"ok": rc == "0", "rc": int(rc), "data": data, "log": log, "error": error}
 
 
 # ════════════════════════ архивы ════════════════════════
@@ -24910,7 +25378,7 @@ COMMANDS = {
     "warp-merge": cmd_warp_merge, "ws-junk": cmd_ws_junk,
     "conf-hooks": cmd_conf_hooks, "mod-compat-patch": cmd_mod_compat_patch,
     "xray-link": cmd_xray_link, "xray-default": cmd_xray_default, "xray-add": cmd_xray_add,
-    "xray-del": cmd_xray_del, "xray-tags": cmd_xray_tags, "xray-outs": cmd_xray_outs, "xray-restore-clean": cmd_xray_restore_clean, "xray-probe": cmd_xray_probe,
+    "xray-del": cmd_xray_del, "xray-tags": cmd_xray_tags, "xray-outs": cmd_xray_outs, "xray-facts": cmd_xray_facts, "xray-restore-clean": cmd_xray_restore_clean, "xray-probe": cmd_xray_probe,
     "xray-probe-tag": cmd_xray_probe_tag, "xray-tun-probe": cmd_xray_tun_probe, "xray-compat": cmd_xray_compat,
     "xray-test-copy": cmd_xray_test_copy,
     "xray-balancer": cmd_xray_balancer, "xray-balancer-get": cmd_xray_balancer_get,
@@ -24925,7 +25393,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
-    "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
+    "api-batch-env": cmd_api_batch_env, "api-data": cmd_api_data, "trace-profile": cmd_trace_profile, "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():
@@ -24945,5 +25413,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=2a86c6ca3512aee5
+_BUILD_SUM=20380cb8b7aff0dd
 main "$@"
