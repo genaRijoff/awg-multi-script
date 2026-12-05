@@ -123,6 +123,18 @@ unit_active() {
   if [[ -n "${API_RO:-}" && -n "${_UA_MEMO[$1]:-}" ]]; then [[ "${_UA_MEMO[$1]}" == active ]]; return; fi
   systemctl is-active --quiet "$1" 2>/dev/null
 }
+# Читающий вызов: что сводки спрашивают по многу раз — один раз заранее, в этой
+# оболочке (подпроцессы $(…) получают готовое). Только нужное команде:
+# units — службы, markers — метки awg0.conf, kernel — ядро и модуль
+_api_ro_prefetch() {  # units|markers|kernel...
+  local w
+  [[ -n "${API_RO:-}" ]] || return 0
+  for w in "$@"; do
+    case "$w" in units) _ua_prefetch ;; markers) _conf_markers_load ;; kernel) _kfacts_load ;; esac
+  done
+  return 0
+}
+
 _ua_prefetch() {  # → _UA_MEMO по службам awg2 (один systemctl)
   local i units=() states=()
   [[ -n "${API_RO:-}" ]] || return 0

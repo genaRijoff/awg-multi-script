@@ -130,8 +130,8 @@ update_changelog_fetch() {
 }
 
 update_available() {  # → версия, если новее текущей
-  local v
-  v=$(awk '{print $1; exit}' "$UPDATE_CACHE" 2>/dev/null)
+  local v=""
+  read -r v _ 2>/dev/null < "$UPDATE_CACHE" || true
   [[ "$v" =~ ^v?[0-9]+\.[0-9]+ ]] || return 1
   (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) || return 1
   echo "$v"

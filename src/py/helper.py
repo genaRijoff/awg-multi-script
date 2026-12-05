@@ -8,6 +8,7 @@
 import base64
 import difflib
 import importlib
+import io
 import json
 import os
 import re
@@ -3697,18 +3698,45 @@ def cmd_trace_profile(path, t0, t1, rc):
                       "steps": [{"cmd": w, "fn": fn, "ms": round(ms)} for (w, fn), ms in top]}, ensure_ascii=False))
 
 
+def cmd_api_data(data_file):
+    """Данные команды из её файла — готовым JSON (в том числе отложенные, «#awg2-defer»)."""
+    print(json.dumps(_api_envelope("0", data_file, os.devnull)["data"], ensure_ascii=False))
+
+
 def cmd_api_batch_env(*triples):
     """Ответы команд пакета (код, файл данных, файл журнала)... → список."""
     print(json.dumps([_api_envelope(*triples[i:i + 3]) for i in range(0, len(triples) - 2, 3)], ensure_ascii=False))
 
 
+_DEFER = "#awg2-defer\t"
+_DEFER_FN = {"json-kv": "cmd_json_kv", "json-rows": "cmd_json_rows", "json-list": "cmd_json_list"}
+
+
+def _deferred(raw):
+    """«#awg2-defer<TAB>преобразователь<TAB>аргументы…» и строки → данные: JSON
+    собирается здесь, тем же запуском, что и ответ (api_obj, api_rows, api_list)."""
+    head, _, body = raw.partition("\n")
+    parts = head.split("\t")[1:]
+    fn = globals().get(_DEFER_FN.get(parts[0] if parts else "", ""))
+    if fn is None:
+        return None
+    old_in, old_out = sys.stdin, sys.stdout
+    sys.stdin, sys.stdout = io.StringIO(body), io.StringIO()
+    try:
+        fn(*parts[1:])
+        out = sys.stdout.getvalue()
+    finally:
+        sys.stdin, sys.stdout = old_in, old_out
+    return json.loads(out)
+
+
 def _api_envelope(rc, data_file, log_file):
     try:
-        raw = read(data_file).strip()
+        raw = read(data_file)
     except OSError:
         raw = ""
     try:
-        data = json.loads(raw) if raw else None
+        data = _deferred(raw) if raw.startswith(_DEFER) else (json.loads(raw.strip()) if raw.strip() else None)
     except ValueError:
         data = None
     try:
@@ -4314,7 +4342,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
-    "api-batch-env": cmd_api_batch_env, "trace-profile": cmd_trace_profile, "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
+    "api-batch-env": cmd_api_batch_env, "api-data": cmd_api_data, "trace-profile": cmd_trace_profile, "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():

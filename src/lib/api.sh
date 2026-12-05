@@ -28,9 +28,19 @@ _kv() { printf '%s\t%s\n' "$1" "${2//[$'\n\r']/ }"; }
 _b() { if "$@" &>/dev/null; then echo 1; else echo 0; fi; }
 # Счётчик из файла или вывода команды: не число (нет интерфейса) — 0
 _n() { local v; v=$("$@" 2>/dev/null | head -1); [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 0; }
-api_obj() { py json-kv > "$API_DATA"; }
-api_rows() { py json-rows "$@" > "$API_DATA"; }
-api_list() { py json-list > "$API_DATA"; }
+# Данные команды — строки как есть, с заголовком «#awg2-defer»: JSON из них
+# соберёт ответ (py api-envelope) тем же запуском Python. Отдельный Python на
+# данные стоил на слабом VPS ~0,1 с на команду, в пакете — на каждую
+_api_defer() {  # преобразователь [аргументы] < строки → $API_DATA
+  local IFS=$'\t' l
+  {
+    printf '#awg2-defer\t%s\n' "$*"
+    while IFS= read -r l || [[ -n "$l" ]]; do printf '%s\n' "$l"; done
+  } > "$API_DATA"
+}
+api_obj() { _api_defer json-kv; }
+api_rows() { _api_defer json-rows "$@"; }
+api_list() { _api_defer json-list; }
 
 _api_usage() { err "Использование: awg2 api $*"; return 2; }
 
@@ -83,7 +93,7 @@ _api_ts() {
 # ── Сводка ────────────────────────────────────────────────
 _api_status() {
   local n=0
-  _ua_prefetch
+  _api_ro_prefetch units markers
   os_detect
   # Адрес сервера — здесь, в этой оболочке: внутри $(…) ниже кэш public_ip_cached
   # не сохраняется, и без этого адрес узнавался дважды (ip и endpoint)
@@ -91,7 +101,8 @@ _api_status() {
   update_check_async || true
   upstream_refresh_async || true
   country_refresh_async || true
-  server_exists && n=$(clients_tsv | grep -c . || true)
+  # Число клиентов — по секциям [Peer], без разбора конфига Python'ом
+  server_exists && n=$(grep -ciE '^[[:space:]]*\[[[:space:]]*peer[[:space:]]*\][[:space:]]*(#.*)?$' "$SERVER_CONF" || true)
   {
     _kv version "$VERSION_SHOW"; _kv api:n "$API_VERSION"
     _kv channel "$UPDATE_CHANNEL"; _kv update "$(update_available || true)"
@@ -153,6 +164,7 @@ _api_server() {
   shift || true
   case "$a" in
     info)
+      _api_ro_prefetch markers
       # Поддержка 3.1 — из кэша (модуль, tools и сборка в памяти не менялись):
       # server info зовут почти все экраны бота и панели, а проба на сервере
       # 2.0 — это пробный интерфейс на каждый вызов. Сервера ещё нет — мастеру
@@ -249,7 +261,8 @@ _api_module() {
       ok "Модуль: $(upstream_latest mod), tools: $(upstream_latest tools)" ;;
     tags)
       upstream_tags "$MOD_REPO" | head -15 | api_list
-      [[ -s "$API_DATA" && "$(cat "$API_DATA")" != "[]" ]] || { err "Список тегов не получен (нет доступа к github.com)"; return 1; } ;;
+      # Пустой список — только заголовок данных
+      (( $(grep -c . "$API_DATA") > 1 )) || { err "Список тегов не получен (нет доступа к github.com)"; return 1; } ;;
     update)
       local tag="" force=""
       for f in "$@"; do if [[ "$f" == force ]]; then force=force; else tag="$f"; fi; done
@@ -547,7 +560,7 @@ _api_tunnels() {
   local file name ip on
   case "${1:-}" in
     status|"")
-      _ua_prefetch
+      _api_ro_prefetch units
       { _kv warp "$(_api_tun warp_is_up "$WARP_CONF" "$USQUE_CONF")"
         _kv xray "$(_api_tun xray_is_up "$XRAY_CONF")"
         _kv tun2socks "$(_api_tun t2s_is_up "$T2S_CONF")"
@@ -1467,7 +1480,12 @@ _api_batch() {
   (( ${#BATCH_OFF[@]} )) || { _api_usage "batch КОМАНДА [аргументы] [-- КОМАНДА...]"; return; }
   _api_batch_readonly "$@" || { err "В пакете — только читающие команды"; return 2; }
   mktmp dir -d || return 1
-  _ua_prefetch                          # службы — один раз на все команды пакета
+  # Службы и метки конфига — один раз на все команды пакета; сводка и server
+  # info вместе — и ядро с модулем (иначе обе считали бы его сами)
+  local need=(markers)
+  [[ " ${BATCH_ARGS[*]} " == *" status "* || " ${BATCH_ARGS[*]} " == *" tunnels status "* ]] && need+=(units)
+  [[ " ${BATCH_ARGS[*]} " == *" status "* && " ${BATCH_ARGS[*]} " == *" server info "* ]] && need+=(kernel)
+  _api_ro_prefetch "${need[@]}"
   for k in "${!BATCH_OFF[@]}"; do
     args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
     (

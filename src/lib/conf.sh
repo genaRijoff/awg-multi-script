@@ -18,7 +18,26 @@ server_exists() { [[ -f "$SERVER_CONF" ]]; }
 iface_up() { ip link show "$AWG_IF" &>/dev/null; }
 
 # ── Метки шапки ───────────────────────────────────────────
+# В читающем вызове API метки шапки awg0.conf читаются один раз
+# (_conf_markers_load) — сводки спрашивают их по многу раз и в подпроцессах
+declare -gA _CONF_MK=()
+_CONF_MK_ON=""
+_conf_markers_load() {
+  local line
+  [[ -n "${API_RO:-}" && -f "$SERVER_CONF" && -z "$_CONF_MK_ON" ]] || return 0
+  _CONF_MK=()
+  while IFS= read -r line; do
+    [[ "$line" == \[* ]] && break
+    [[ "$line" =~ ^#\ ([A-Za-z0-9_]+)=(.*)$ ]] || continue
+    [[ -n "${_CONF_MK[${BASH_REMATCH[1]}]+x}" ]] || _CONF_MK[${BASH_REMATCH[1]}]="${BASH_REMATCH[2]}"
+  done < "$SERVER_CONF"
+  _CONF_MK_ON=1
+}
 conf_marker() {
+  if [[ -n "${_CONF_MK_ON:-}" ]]; then
+    [[ -n "${_CONF_MK[$1]+x}" ]] && printf '%s\n' "${_CONF_MK[$1]}"
+    return 0
+  fi
   [[ -f "$SERVER_CONF" ]] || return 0
   awk -v k="$1" '
     /^\[/ { exit }

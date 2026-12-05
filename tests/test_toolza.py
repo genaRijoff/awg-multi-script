@@ -2551,6 +2551,30 @@ chk("службы в читающем вызове: один systemctl на вс
 rc, out, _ = bash(UA + 'unit_active awg-bot.service && echo BOT; unit_active awg-bot.service && echo BOT; grep -c systemctl "$CALLS"')
 chk("вне читающего вызова — systemctl каждый раз (после изменений состояние свежее)", out.split() == ["BOT", "BOT", "2"], out)
 
+# Читающий вызов: метки awg0.conf — раз на вызов, как у awk (первое значение, до первой секции)
+rc, out, _ = bash('a=$(conf_marker AWG_MIMICRY); p=$(conf_marker AWG_PROFILE); API_RO=1; _conf_markers_load; '
+                  'b=$(conf_marker AWG_MIMICRY); q=$(conf_marker AWG_PROFILE); c=$(conf_marker NOPE); echo "$a|$b|$p|$q|[$c]"')
+o = out.strip().split("|")
+chk("метки awg0.conf из памяти читающего вызова — те же, что awk; нет метки — пусто",
+    len(o) == 5 and o[0] == o[1] and o[0] and o[2] == o[3] and o[4] == "[]", out)
+# Ядро и модуль — раз на вызов: дальше из памяти (и в подпроцессах)
+rc, out, _ = bash('mod_loaded() { echo L >> "$CALLS"; return 1; }; mod_built_for() { return 1; }; : > "$CALLS"; '
+                  'API_RO=1; _kfacts_load; n1=$(grep -c L "$CALLS"); a=$(reboot_reason); b=$(reboot_reason); '
+                  'n2=$(grep -c L "$CALLS"); echo "$n1 $n2"; echo "$a"')
+o = out.splitlines()
+chk("ядро и модуль в читающем вызове — один раз, дальше из памяти", len(o) >= 2 and o[0].split()[0] == o[0].split()[1]
+    and int(o[0].split()[0]) >= 1 and "модуль" in o[1], out)
+# Сравнение версий без awk — те же числа, что давал awk -F'[.-]' '%d%03d%03d'
+VN = {"v1.2.79": "1002079", "1.2.0c": "1002000", "v2.10.3-beta": "2010003", "v1": "1000000", "v1.2": "1002000", "v10.0.123": "10000123"}
+rc, out, _ = bash("; ".join(f'echo "{v}=$(ver_num {v})"' for v in VN))
+got = dict(x.split("=", 1) for x in out.split())
+chk("ver_num без awk — те же числа", got == VN, got)
+# Пустой список тегов модуля — ошибка (данные — с заголовком, а не «[]»)
+rc, out, _ = bash('API_DATA=$(mktemp); upstream_tags() { :; }; api_dispatch module tags; echo "rc=$?"; '
+                  'upstream_tags() { echo v1.0; }; api_dispatch module tags; echo "rc=$?"')
+chk("module tags: пусто — ошибка, есть теги — успех", "Список тегов не получен" in out and "rc=1" in out
+    and out.strip().endswith("rc=0"), out)
+
 print("Мимикрия как у сервера")
 with open(conf, "w") as f:
     f.write(OLD20.replace("# AWG_MIMICRY=quic", "# AWG_MIMICRY=dns\n# AWG_MIMICRY_DOMAIN=example.com\n# AWG_OBF_LEVEL=2"))
@@ -4884,7 +4908,7 @@ chk("установка обфускатора при включённом UFW �
     rc == 0 and "40555/udp" in ufw_rules() and "# awg-wgobf" in ufw_rules() and "UFW: открыт 40555/udp" in out
     and 'DEFAULT_FORWARD_POLICY="ACCEPT"' in open(UFWD).read() and "ufw reload" in calls(), [out[-500:], err[-300:], ufw_rules()])
 reset_calls()
-rc, out, _ = bash(UFWS + WOV + f'API_DATA="{TMP}/api-wgobf.json"; _api_wgobf status >/dev/null 2>&1; cat "$API_DATA"')
+rc, out, _ = bash(UFWS + WOV + f'API_DATA="{TMP}/api-wgobf.json"; _api_wgobf status >/dev/null 2>&1; py api-data "$API_DATA"')
 try:
     chk("api wgobf status: ufw=open", json.loads(out).get("ufw") == "open", out[-300:])
 except ValueError:

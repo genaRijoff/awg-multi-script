@@ -1654,6 +1654,11 @@ async def run():
             [a[0] for a in seen] == ["batch"] and seen[0].count("--") == 2 and all(r.ok for r in rs)
             and isinstance(rs[2].data, list) and isinstance(rs[1].data, dict) and "proto" in rs[1].data, [seen, rs])
         seen.clear()
+        await asyncio.gather(botapi.call("tunnels", "status", fresh=True), botapi.call("warp", "status", fresh=True),
+                             botapi.call("xray", "status", fresh=True))
+        chk("сетевая warp status — не в пакете (быстрые не ждут её)", ("warp", "status") in seen
+            and not any(a[0] == "batch" and "warp" in a for a in seen), seen)
+        seen.clear()
         r1 = await botapi.call("clients", "list", fresh=True)
         chk("одиночное чтение — без пакета", seen == [("clients", "list")] and r1.ok, seen)
         seen.clear()

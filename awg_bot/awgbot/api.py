@@ -206,8 +206,11 @@ async def _run(*args: Any, stdin: str | bytes | None = None,
 # 4,6 с, из них 3,4 с — запуски. awg2 без batch (старый) — по одному, как раньше.
 BATCH_WINDOW = float(os.environ.get("AWG_API_BATCH_MS", 15)) / 1000
 BATCH_MAX = 12
-# Только то, что и awg2 считает чтением (иначе он откажет пакету — тогда по одному)
-BATCHABLE = CACHED | {("log",), ("traffic", "now"), ("wgobf", "clients"), ("diag", "status"), ("tunnels", "clients")}
+# Только то, что и awg2 считает чтением (иначе он откажет пакету — тогда по одному).
+# Без сетевых: пакет отвечает, когда готовы все, и быстрые ждали бы медленную —
+# warp status ходит через туннель к Cloudflare до 4 с (экран «Туннели» ждал 5,6 с)
+BATCHABLE = (CACHED | {("log",), ("traffic", "now"), ("wgobf", "clients"), ("diag", "status"), ("tunnels", "clients")}) \
+    - {("warp", "status")}
 _batch_q: list[tuple[tuple, float, "asyncio.Future[Result]"]] = []
 _batch_timer: "asyncio.TimerHandle | None" = None
 _batch_on = True                    # awg2 знает batch; ответ «Неизвестная команда» — выключается до перезапуска бота
