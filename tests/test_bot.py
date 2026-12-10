@@ -1683,6 +1683,86 @@ async def run():
         botapi._run_proc = real_proc
         botapi._batch_on = True
 
+    print("Маршрут клиентов: статус туннеля — в одном пакете с «tunnels status»")
+    from awgbot.sections import clients as clmod
+    real_data, ev, TUN = botapi.data, [], {"xray": "up", "exits": "off"}
+    DETAIL = {("xray", "status"): {"tags": ["nl"], "main": "nl", "per_client": True},
+              ("exits", "status"): {"mode": "peers", "nodes": [{"name": "n1"}]}}
+
+    async def fake_data(*args, default=None, **kw):
+        ev.append(("start", args))
+        await asyncio.sleep(0.02)
+        ev.append(("end", args))
+        if args == ("tunnels", "status"):
+            return dict(TUN) if TUN else default
+        return DETAIL.get(args, default)
+
+    def overlapped(a, b):        # b начат до конца a — одним пакетом
+        return ev.index(("start", b)) < ev.index(("end", a))
+    botapi.data = fake_data
+    hint0 = store.setting("route_hint")
+    try:
+        store.set_setting("route_hint", "")
+        r = await clmod.active_route()
+        chk("без подсказки — как раньше: статус Xray после «tunnels status», подсказка запомнена",
+            r == {"kind": "xray", "tags": ["nl"], "main": "nl", "per_client": True}
+            and not overlapped(("tunnels", "status"), ("xray", "status")) and store.setting("route_hint") == "xray", [r, ev])
+        ev.clear()
+        r = await clmod.active_route()
+        chk("с подсказкой — статус Xray вместе с «tunnels status», ответ тот же",
+            r["kind"] == "xray" and r["tags"] == ["nl"] and overlapped(("tunnels", "status"), ("xray", "status"))
+            and len(ev) == 4, [r, ev])
+        ev.clear()
+        TUN.update(xray="off", exits="up")
+        r = await clmod.active_route()
+        chk("туннель сменился — статус exit-нод вторым вызовом, маршрут верный, подсказка новая",
+            r == {"kind": "exits", "mode": "peers", "nodes": ["n1"]} and ev[-1] == ("end", ("exits", "status"))
+            and not overlapped(("tunnels", "status"), ("exits", "status")) and store.setting("route_hint") == "exits",
+            [r, ev])
+        ev.clear()
+        TUN.update(exits="off")
+        r = await clmod.active_route()
+        ev.clear()
+        r2 = await clmod.active_route()
+        chk("туннелей нет — подсказка пустая, дальше только «tunnels status»",
+            r == r2 == {"kind": ""} and store.setting("route_hint") == "" and ev == [("start", ("tunnels", "status")),
+                                                                               ("end", ("tunnels", "status"))], [r, ev])
+        store.set_setting("route_hint", "xray")
+        TUN.clear()
+        r = await clmod.active_route()
+        chk("«tunnels status» не ответил — подсказку не трогаем", r == {"kind": ""} and store.setting("route_hint") == "xray",
+            [r, store.setting("route_hint")])
+    finally:
+        botapi.data = real_data
+        store.set_setting("route_hint", hint0)
+    seen = []
+
+    async def spy_route(args, stdin, timeout, env):
+        seen.append(tuple(args))
+        return await real_proc(args, stdin, timeout, env)
+    botapi._run_proc = spy_route
+    try:
+        botapi._cache.clear()
+        store.set_setting("route_hint", "")
+        kind = (await clmod.active_route())["kind"]          # подсказка — по настоящему туннелю
+        botapi._cache.clear()
+        seen.clear()
+        r = await clmod.active_route()
+        one = (len(seen) == 1 and seen[0][0] == "batch" and "tunnels" in seen[0] and kind in seen[0]
+               if kind in ("xray", "exits") else seen == [("tunnels", "status")])
+        chk("настоящий awg2: маршрут клиентов — одним запуском, статус туннеля по подсказке — в том же пакете",
+            one and r["kind"] == kind and store.setting("route_hint") == kind, [kind, seen])
+        botapi._cache.clear()
+        seen.clear()
+        store.set_setting("route_hint", "xray" if kind != "xray" else "exits")
+        r2 = await clmod.active_route()
+        chk("настоящий awg2: подсказка устарела — ответ тот же, что без неё",
+            r2 == r and store.setting("route_hint") == kind, [r, r2, seen])
+    finally:
+        botapi._run_proc = real_proc
+        botapi._cache.clear()
+        store.set_setting("route_hint", hint0)
+
     print("Задачи")
     screen_before = SESSION.screen_id()
     sent = await press("bk:create")
