@@ -45,6 +45,12 @@ UPDATE_CHANNEL_FILE="$STATE_DIR/channel"
 # Проверка версии в канале (4 КБ файла): бета выходит по нескольку раз в день —
 # раз в 6 часов уведомление бота о новой версии запаздывало на полдня
 UPDATE_CHECK_TTL=3600 UPDATE_CHECK_TTL_BETA=1200
+# Счётчик установок (stats_ping): пустые файлы «канал-версия» в релизе stats
+# беты — их кладёт CI (.github/workflows/stats.yml), GitHub считает скачивания
+STATS_REPO="$UPDATE_REPO_BETA"
+STATS_TAG="stats"
+STATS_MARK="$STATE_DIR/stats_sent"     # какая «канал-версия» уже посчитана
+STATS_OFF_FILE="$STATE_DIR/stats_off"  # есть — счётчик выключен
 # Подпись сборок: awg2.sh.sig рядом с awg2.sh (ssh-keygen -Y sign, ставит
 # GitHub Actions). Ключ релизов вшит сюда — подменить сборку на зеркале
 # или по пути без закрытого ключа нельзя. Сборки старше UPDATE_SIG_SINCE

@@ -11,6 +11,7 @@
 [![Platform](https://img.shields.io/badge/Ubuntu%2024%20%2F%20Debian%2012%2B-E95420?style=flat-square&logo=ubuntu&logoColor=white)](https://ubuntu.com/)
 [![Protocol](https://img.shields.io/badge/AWG-2.0%20%2F%203.1-00d4ff?style=flat-square)](#)
 [![Version](https://img.shields.io/badge/version-v1.3.0-ff6b00?style=flat-square)](#)
+[![Installs](https://img.shields.io/github/downloads/genaRijoff/awg-multi-script/stats/total?label=%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8&color=2ea44f&style=flat-square)](#счётчик-установок)
 
 <br>
 
@@ -62,6 +63,22 @@ sudo awg2
 echo 'awg-toolza-release namespaces="awg-toolza" <ключ из UPDATE_SIGNERS в awg2.sh>' > allowed
 ssh-keygen -Y verify -f allowed -I awg-toolza-release -n awg-toolza -s awg2.sh.sig < awg2.sh
 ```
+
+### Счётчик установок
+
+Бейдж «установки» вверху — число серверов с Тулзой. Раз на версию сервер скачивает
+пустой файл «канал-версия» (`stable-v1.3.1`, `beta-v1.3.1`) из служебного релиза
+[`stats`](https://github.com/genaRijoff/awg-multi-script/releases/tag/stats) бета-репозитория,
+а GitHub считает скачивания каждого файла — по ним видно и сколько серверов на какой версии.
+Передаются только канал и версия, в имени файла: ни адресов клиентов, ни имени сервера,
+ни ключей. GitHub при этом видит адрес сервера — как и при каждой проверке обновлений.
+
+- Идёт фоном вместе с проверкой обновлений; нет сети — попробует при следующей.
+- Тестовые сборки (с буквой после версии) не считаются.
+- Один сервер считается раз на каждую версию; переустановка с нуля посчитается ещё раз.
+- Выключить: `sudo awg2` → **Обновление** → **Счётчик установок**, в боте —
+  **⬆️ Обновление** → **📊 Выкл. счётчик**, в Mini App и панели — переключатель на экране
+  «Обновление», или `awg2 api update stats off`.
 
 ---
 

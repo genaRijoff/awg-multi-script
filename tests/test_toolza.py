@@ -2528,6 +2528,71 @@ reset_calls()
 rc, out, _ = bash(UC + 'bot_installed() { return 1; }; web_installed() { return 1; }; update_code; echo "rc=$?"; '
                   'update_bot_available || echo NONE')
 chk("ни бота, ни панели — ничего не качает", "rc=0" in out and "NONE" in out and "curl" not in calls(), [out, calls()])
+
+# Счётчик установок: раз на канал и версию — пустой файл из релиза stats беты
+STB = os.path.join(TMP, "statsbin")
+os.makedirs(STB, exist_ok=True)
+with open(os.path.join(STB, "curl"), "w") as f:
+    f.write('#!/usr/bin/env bash\nurl="${@: -1}"; echo "curl $url" >> "$CALLS"\n'
+            '[[ -n "${NET_DOWN:-}" ]] && exit 7\n'
+            'case "$url" in *awg2.sh*) printf "#!/bin/bash\\nVERSION=\\"v9.1.0\\"\\n" ;; esac\nexit 0\n')
+os.chmod(os.path.join(STB, "curl"), 0o755)
+SB = f'export PATH="{STB}:$PATH"; '
+MARK = os.path.join(ROOT, "var/lib/awg2", "stats_sent")
+SVER = bash("echo $VERSION")[1].strip()
+STAT_URL = "https://github.com/genaRijoff/awg-multi-script/releases/download/stats/"
+pings = lambda: [ln.split(" ", 1)[1] for ln in calls().splitlines() if "/releases/download/" in ln]
+for p in (MARK, os.path.join(ROOT, "var/lib/awg2", "stats_off")):
+    if os.path.exists(p):
+        os.remove(p)
+reset_calls()
+rc, out, _ = bash(SB + 'update_channel_init; stats_ping; echo "rc=$?"')
+chk("счётчик: по умолчанию включён — один пустой файл «канал-версия» с GitHub, версия отмечена",
+    "rc=0" in out and pings() == [STAT_URL + "stable-" + SVER] and open(MARK).read().strip() == "stable-" + SVER,
+    [out, calls()])
+reset_calls()
+rc, out, _ = bash(SB + 'update_channel_init; stats_ping; echo "rc=$?"')
+chk("счётчик: та же версия второй раз не считается", "rc=0" in out and pings() == [], calls())
+reset_calls()
+rc, out, _ = bash(SB + 'AWG2_UPDATE_CHANNEL=beta update_channel_init; stats_ping; echo "rc=$?"')
+chk("счётчик: другой канал — свой файл (beta-версия)", "rc=0" in out and pings() == [STAT_URL + "beta-" + SVER]
+    and open(MARK).read().strip() == "beta-" + SVER, [out, calls()])
+os.remove(MARK)
+reset_calls()
+rc, out, _ = bash(SB + 'update_channel_init; NET_DOWN=1 stats_ping; echo "rc=$?"; [[ -e "$STATS_MARK" ]] && echo MARKED')
+chk("счётчик: нет сети — пробует прямой адрес и зеркала, версию не отмечает (повтор в следующий раз)",
+    "rc=1" in out and "MARKED" not in out and len(pings()) == 4 and pings()[0] == STAT_URL + "stable-" + SVER
+    and all(u.endswith("/stats/stable-" + SVER) for u in pings()), [out, calls()])
+reset_calls()
+rc, out, _ = bash(SB + 'update_channel_init; BUILD=d; stats_ping; echo "rc=$?"')
+chk("счётчик: тестовая сборка (буква) не считается", "rc=0" in out and pings() == [], calls())
+reset_calls()
+rc, out, _ = bash(SB + 'update_channel_init; NET_DOWN=1 _update_check_bg; echo "rc=$?"')
+chk("фоновая проверка: GitHub не ответил — счётчик и не пробует", pings() == [] and "awg2.sh" in calls(), [out, calls()])
+reset_calls()
+rc, out, _ = bash(SB + 'update_channel_init; _update_check_bg; echo "rc=$?"')
+chk("фоновая проверка: версия в канале узнана — счётчик той же поездкой",
+    "rc=0" in out and pings() == [STAT_URL + "stable-" + SVER], [out, calls()])
+r = api("update", "status")
+chk("update status: счётчик включён (stats)", r.get("ok") and (r.get("data") or {}).get("stats") is True, r)
+r = api("update", "stats", "off")
+chk("update stats off — выключен, файл-флаг", r.get("ok") and "выключен" in (r.get("log") or "")
+    and os.path.exists(os.path.join(ROOT, "var/lib/awg2", "stats_off")), r)
+r = api("update", "status")
+chk("update status: счётчик выключен", r.get("ok") and (r.get("data") or {}).get("stats") is False, r)
+os.remove(MARK)
+reset_calls()
+rc, out, _ = bash(SB + 'update_channel_init; stats_ping; echo "rc=$?"; [[ -e "$STATS_MARK" ]] && echo MARKED')
+chk("счётчик выключен — ничего не качает", "rc=0" in out and pings() == [] and "MARKED" not in out, [out, calls()])
+r = api("update", "stats", "on")
+chk("update stats on — включён снова", r.get("ok") and (api("update", "status").get("data") or {}).get("stats") is True
+    and not os.path.exists(os.path.join(ROOT, "var/lib/awg2", "stats_off")), r)
+r = api("update", "stats", "maybe")
+chk("update stats с непонятным значением — ошибка, ничего не меняет", not r.get("ok") and "on | off" in (r.get("error") or "") + (r.get("log") or ""), r)
+rc, out, _ = bash('_api_readonly update stats off && echo RO || echo RW; _api_readonly update status && echo RO2')
+chk("update stats — запись (через замок), update status — чтение", "RW" in out and "RO2" in out, out)
+if os.path.exists(MARK):
+    os.remove(MARK)
 rc, out, _ = bash(UC + BOT_ON + 'echo "3.4.66 $(date +%s)" > "$UPDATE_CACHE.bot"; update_bot_available; echo "|"; '
                   'echo "3.4.65 $(date +%s)" > "$UPDATE_CACHE.bot"; update_bot_available || echo SAME; rm -f "$UPDATE_CACHE.bot"')
 chk("update_bot_available: по кэшу, без сети — новее установленного или ничего", out.split() == ["3.4.66", "|", "SAME"], out)

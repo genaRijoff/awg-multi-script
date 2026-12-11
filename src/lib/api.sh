@@ -1082,7 +1082,7 @@ _api_update() {
       v=$(update_available || true)
       { _kv version "$VERSION_SHOW"; _kv channel "$UPDATE_CHANNEL"; _kv repo "$UPDATE_REPO"
         _kv available "$v"; _kv code "$(update_code_kind)"; _kv bot "$(bot_version)"
-        _kv bot_available "$(update_bot_available || true)"; } | api_obj ;;
+        _kv bot_available "$(update_bot_available || true)"; _kv stats:b "$(_b stats_on)"; } | api_obj ;;
     check)
       v=$(update_peek) || { err "Канал обновлений недоступен ($UPDATE_REPO)"; return 1; }
       { _kv version "$VERSION_SHOW"; _kv latest "$v"; _kv channel "$UPDATE_CHANNEL"
@@ -1108,6 +1108,7 @@ _api_update() {
     channel)
       update_channel_set "${1:-}" || return 1
       ok "Канал: $(update_channel_label)" ;;
+    stats) stats_set "${1:-}" ;;
     changelog)
       update_changelog_fetch || { err "Список изменений недоступен ($UPDATE_REPO)"; return 1; }
       # В CHANGELOG канала версия новее, чем помнит кэш проверки (он живёт до
@@ -1118,7 +1119,7 @@ _api_update() {
       [[ "$c" =~ ^v?[0-9]+\.[0-9]+ ]] || c="v0.0.0"
       if [[ -n "$v" ]] && (( 10#$(ver_num "$v") > 10#$(ver_num "$c") )); then update_peek >/dev/null || true; fi
       py changelog-json "$VERSION" "$(update_available || true)" <<< "$UPDATE_CHANGELOG" > "$API_DATA" ;;
-    *) _api_usage "update status|check|install [force]|channel stable|beta|changelog" ;;
+    *) _api_usage "update status|check|install [force]|channel stable|beta|changelog|stats on|off" ;;
   esac
 }
 

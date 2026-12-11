@@ -1853,6 +1853,18 @@ const [port, initData, out, theme, profile, sandboxRoot] = process.argv.slice(2)
   // ── Обновление ──
   // Главная сама заглядывает в канал — v9.9.9 может быть уже известна
   await step("обновление", async () => { await nav("/update", "text=Канал"); await page.waitForSelector("text=стабильный"); await shot("47-update"); });
+  await step("обновление: счётчик установок — по умолчанию включён, выключается и включается, состояние в awg2", async () => {
+    const row = ".card.item:has-text('Счётчик установок')";
+    await nav("/update", row + " .switch.on");
+    await page.waitForSelector(row + " >> text=только канал и версия");
+    await page.click(row);
+    await page.waitForSelector(".toast >> text=Счётчик установок выключен");
+    await nav("/update", row + " .switch");
+    if (await page.locator(row + " .switch.on").count()) throw new Error("после выключения переключатель снова включён");
+    await page.click(row);
+    await page.waitForSelector(".toast >> text=Счётчик установок включён");
+    await nav("/update", row + " .switch.on");
+  });
   await step("проверка обновлений — на месте, экран не перерисовывается", async () => {
     await page.evaluate(() => { document.querySelector("#app h1").dataset.keep = "1"; });
     await page.click("button:has-text('Проверить')");

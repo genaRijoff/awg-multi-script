@@ -891,9 +891,26 @@ async def run():
         botapi._cache.clear()
         _, buttons = screen(await press("upd"))
         chk("всё последнее — кнопки «Обновить» нет", ("⬆️ Обновить", "upd:go") not in buttons, buttons)
+        chk("awg2 без счётчика установок (нет stats) — ни строки, ни кнопки",
+            "Счётчик" not in text and not any(d.startswith("upd:st") for _, d in buttons), [text, buttons])
     finally:
         botapi.call, sysmod.jobs.start = real_call_u, real_js
         botapi._cache.clear()
+
+    print("Счётчик установок")
+    text, buttons = screen(await press("upd"))
+    chk("«Обновление»: счётчик установок по умолчанию включён — что передаётся, кнопка выключить",
+        "Счётчик установок: включён" in text and "только канал и версия" in text
+        and ("📊 Выкл. счётчик", "upd:st:off") in buttons, [text, buttons])
+    sent = await press("upd:st:off")
+    text, buttons = screen(sent)
+    chk("«📊 Выкл. счётчик» — выключен в awg2, подсказка, кнопка включить",
+        "Счётчик установок: выключен" in text and ("📊 Вкл. счётчик", "upd:st:on") in buttons
+        and "📊 Счётчик установок выключен" in alerts(sent)
+        and (await botapi.data("update", "status", fresh=True) or {}).get("stats") is False, [text, buttons, alerts(sent)])
+    text, buttons = screen(await press("upd:st:on"))
+    chk("«📊 Вкл. счётчик» — снова включён", "Счётчик установок: включён" in text
+        and (await botapi.data("update", "status", fresh=True) or {}).get("stats") is True, [text, buttons])
 
     print("Случайное имя клиента")
     from awgbot.sections import clients as clmod
