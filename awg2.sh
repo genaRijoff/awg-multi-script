@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.3.0"
+VERSION="v1.3.1"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -455,6 +455,12 @@ UPDATE_CHANNEL_FILE="$STATE_DIR/channel"
 # Проверка версии в канале (4 КБ файла): бета выходит по нескольку раз в день —
 # раз в 6 часов уведомление бота о новой версии запаздывало на полдня
 UPDATE_CHECK_TTL=3600 UPDATE_CHECK_TTL_BETA=1200
+# Счётчик установок (stats_ping): пустые файлы «канал-версия» в релизе stats
+# беты — их кладёт CI (.github/workflows/stats.yml), GitHub считает скачивания
+STATS_REPO="$UPDATE_REPO_BETA"
+STATS_TAG="stats"
+STATS_MARK="$STATE_DIR/stats_sent"     # какая «канал-версия» уже посчитана
+STATS_OFF_FILE="$STATE_DIR/stats_off"  # есть — счётчик выключен
 # Подпись сборок: awg2.sh.sig рядом с awg2.sh (ssh-keygen -Y sign, ставит
 # GitHub Actions). Ключ релизов вшит сюда — подменить сборку на зеркале
 # или по пути без закрытого ключа нельзя. Сборки старше UPDATE_SIG_SINCE
@@ -13073,8 +13079,49 @@ update_check_async() {
   ts=$(awk '{print $2 + 0; exit}' "$UPDATE_CACHE" 2>/dev/null || echo 0)
   (( now - ${ts:-0} < ttl )) && return 0
   mkdir -p "$STATE_DIR"
-  update_peek </dev/null &>/dev/null 3>&- 4>&- 8>&- &
+  _update_check_bg </dev/null &>/dev/null 3>&- 4>&- 8>&- &
   disown 2>/dev/null || true
+}
+
+# Проверка версии, а GitHub ответил — и счётчик установок той же поездкой
+_update_check_bg() { update_peek >/dev/null && stats_ping; }
+
+# ── Счётчик установок ──
+# Раз на версию сервер скачивает пустой файл «канал-версия» (stable-v1.3.0) из
+# релиза stats беты: GitHub считает скачивания каждого файла, в README видно,
+# сколько серверов на какой версии. Передаются только канал и версия — в имени
+# файла; GitHub при этом видит адрес сервера, как и при каждой проверке
+# обновлений. Идёт фоном вместе с проверкой обновлений, сети нет — в следующий
+# раз. Тестовые сборки (с буквой) не считаются. Выключается в «Обновлении»
+# (меню awg2, бот, Mini App, панель) или `awg2 api update stats off`.
+stats_on() { [[ ! -e "$STATS_OFF_FILE" ]]; }
+
+stats_name() { echo "$UPDATE_CHANNEL-$VERSION"; }
+
+stats_ping() {
+  local name mp
+  stats_on && [[ -z "$BUILD" && "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
+  name=$(stats_name)
+  [[ "$(cat "$STATS_MARK" 2>/dev/null)" == "$name" ]] && return 0
+  for mp in "${GH_MIRRORS[@]}"; do
+    if curl -fsL --connect-timeout 5 --max-time 15 --max-filesize 4096 -o /dev/null \
+         "${mp}https://github.com/$STATS_REPO/releases/download/$STATS_TAG/$name" 2>/dev/null; then
+      mkdir -p "$STATE_DIR" 2>/dev/null && echo "$name" > "$STATS_MARK" 2>/dev/null || true
+      return 0
+    fi
+  done
+  return 1
+}
+
+stats_set() {  # on|off
+  mkdir -p "$STATE_DIR" || return 1
+  case "${1:-}" in
+    on) rm -f "$STATS_OFF_FILE" || return 1
+        ok "Счётчик установок включён: раз на версию — только канал и версия" ;;
+    off) echo off | write_file "$STATS_OFF_FILE" 644 || return 1
+         ok "Счётчик установок выключен" ;;
+    *) err "Счётчик установок: on | off"; return 1 ;;
+  esac
 }
 
 # Версия в канале по первым 4 КБ файла (напрямую и через зеркала) → в кэш.
@@ -13483,11 +13530,14 @@ do_update_menu() {
     echo -e "  ${C}1)${N} Обновить ${D}— awg2, затем бот и панель${N}"
     if [[ "$UPDATE_CHANNEL" == beta ]]; then echo -e "  ${C}2)${N} Вернуться на стабильный канал"
     else echo -e "  ${C}2)${N} Бета-канал ${D}(ранние сборки)${N}"; fi
+    if stats_on; then echo -e "  ${C}3)${N} Счётчик установок ${D}— ${G}включён${D}: раз на версию качает пустой файл с GitHub, передаются только канал и версия${N}"
+    else echo -e "  ${C}3)${N} Счётчик установок ${D}— выключен${N}"; fi
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-2]: ${N}" 0 2 0
+    read_choice c "${C}  Выбор [0-3]: ${N}" 0 3 0
     case "$c" in
       1) do_self_update || true ;;
       2) do_switch_channel || true ;;
+      3) if stats_on; then stats_set off; else stats_set on; fi ;;
       0) return 0 ;;
     esac
     pause
@@ -18515,7 +18565,7 @@ _api_update() {
       v=$(update_available || true)
       { _kv version "$VERSION_SHOW"; _kv channel "$UPDATE_CHANNEL"; _kv repo "$UPDATE_REPO"
         _kv available "$v"; _kv code "$(update_code_kind)"; _kv bot "$(bot_version)"
-        _kv bot_available "$(update_bot_available || true)"; } | api_obj ;;
+        _kv bot_available "$(update_bot_available || true)"; _kv stats:b "$(_b stats_on)"; } | api_obj ;;
     check)
       v=$(update_peek) || { err "Канал обновлений недоступен ($UPDATE_REPO)"; return 1; }
       { _kv version "$VERSION_SHOW"; _kv latest "$v"; _kv channel "$UPDATE_CHANNEL"
@@ -18541,6 +18591,7 @@ _api_update() {
     channel)
       update_channel_set "${1:-}" || return 1
       ok "Канал: $(update_channel_label)" ;;
+    stats) stats_set "${1:-}" ;;
     changelog)
       update_changelog_fetch || { err "Список изменений недоступен ($UPDATE_REPO)"; return 1; }
       # В CHANGELOG канала версия новее, чем помнит кэш проверки (он живёт до
@@ -18551,7 +18602,7 @@ _api_update() {
       [[ "$c" =~ ^v?[0-9]+\.[0-9]+ ]] || c="v0.0.0"
       if [[ -n "$v" ]] && (( 10#$(ver_num "$v") > 10#$(ver_num "$c") )); then update_peek >/dev/null || true; fi
       py changelog-json "$VERSION" "$(update_available || true)" <<< "$UPDATE_CHANGELOG" > "$API_DATA" ;;
-    *) _api_usage "update status|check|install [force]|channel stable|beta|changelog" ;;
+    *) _api_usage "update status|check|install [force]|channel stable|beta|changelog|stats on|off" ;;
   esac
 }
 
@@ -25544,5 +25595,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=d917018be5f52281
+_BUILD_SUM=6cf8c4dc0abc53eb
 main "$@"
