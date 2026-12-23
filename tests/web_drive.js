@@ -56,6 +56,14 @@ const say = (ok, label) => console.log(`${ok ? "OK" : "FAIL"} ${label}`);
       await page.waitForTimeout(800);
       await page.screenshot({ path: `${out}/${name}-обзор.png` });
     });
+    await step("масштаб: в браузере 95 %, прежние 75 % по умолчанию сменяются один раз, выбранное остаётся", async () => {
+      const z = await page.evaluate(() => { const k = "awg-look", was = localStorage.getItem(k);
+        const load = (v) => { localStorage.setItem(k, JSON.stringify(v)); const L = loadLook(); return L.zoom + ":" + L.zv; };
+        const r = [document.documentElement.style.zoom, load({ zoom: 75, zv: 1 }), load({ zoom: 75, zv: 2 }), load({ zoom: 100 }), load({ zoom: 100, zv: 1 }), load({ zoom: 85, zv: 1 })];
+        if (was == null) localStorage.removeItem(k); else localStorage.setItem(k, was);
+        return r.join(); });
+      if (z !== "0.95,95:2,75:2,95:2,100:2,85:2") throw new Error("масштаб: " + z);
+    });
     await step(name === "ПК" ? "лента разделов слева на широком экране" : "нижняя панель разделов на телефоне", async () => {
       const rail = await page.locator("#rail").isVisible(), tabs = await page.locator("#tabbar").isVisible();
       if (rail !== (name === "ПК") || tabs === (name === "ПК")) throw new Error(`#rail=${rail} #tabbar=${tabs}`);

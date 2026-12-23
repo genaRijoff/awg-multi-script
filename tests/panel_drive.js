@@ -1663,9 +1663,9 @@ const noGl = () => {
     if (z0[0] !== "0.75" || (z0[1] <= 460 && Math.abs(z0[1] - z0[2]) > 1)) throw new Error("масштаб по умолчанию или ширина окна: " + z0);
     // Прежние 100 %, сохранённые вместе с темой, один раз сменяются на 75; выбранные заново — остаются
     const mig = await page.evaluate(() => { const k = "awg-look", was = localStorage.getItem(k), z = (v) => { localStorage.setItem(k, JSON.stringify(v)); return loadLook().zoom; };
-      const r = [z({ skin: "toolza", zoom: 100 }), z({ skin: "toolza", zoom: 100, zv: 1 }), z({ skin: "toolza", zoom: 90 })];
+      const r = [z({ skin: "toolza", zoom: 100 }), z({ skin: "toolza", zoom: 100, zv: 1 }), z({ skin: "toolza", zoom: 90 }), z({ skin: "toolza", zoom: 75, zv: 1 })];
       if (was == null) localStorage.removeItem(k); else localStorage.setItem(k, was); return r; });
-    if (mig.join() !== "75,100,90") throw new Error("сохранённый масштаб: " + mig);
+    if (mig.join() !== "75,100,90,75") throw new Error("сохранённый масштаб: " + mig);
     await page.click(".drawer.on .tg[aria-label='Клетка на фоне']");
     await page.waitForSelector(".drawer.on .tg[aria-checked=true] .switch.on");
     if (!await grid()) throw new Error("клетка не включилась");
@@ -1786,8 +1786,11 @@ const noGl = () => {
   await step("нажатие на открытую вкладку обновляет экран", async () => {
     await nav("/clients", "[data-name]");
     await page.evaluate(() => { document.querySelector("#app h1").dataset.keep = "1"; });
+    // Дошло ли нажатие — видно по запросу к серверу; сам ответ на загруженной машине идёт долго
+    const asked = page.waitForRequest(/\/api\/clients$/, { timeout: T(5000) }).catch(() => { throw new Error("нажатие потерялось: список не запрошен"); });
     await page.click("#tabbar a:has-text('Клиенты')");
-    await page.waitForFunction(() => document.querySelector("#app h1") && !document.querySelector("#app h1[data-keep]"), null, { timeout: T(5000) })
+    await asked;
+    await page.waitForFunction(() => document.querySelector("#app h1") && !document.querySelector("#app h1[data-keep]"), null, { timeout: T(20000) })
       .catch(() => { throw new Error("экран не обновился"); });
   });
   await step("ошибка: строки журнала, повторяющие её текст, не дублируются", async () => {

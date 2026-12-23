@@ -386,9 +386,9 @@ const setPref = (k, v) => { try { localStorage.setItem("awg-" + k, v); } catch (
 // ny — тумблер «Новогоднее настроение»: null — само (29.12–8.01), { on, until } — выбор до конца ближайшего сезона
 // upd — анимация экрана «Обновить»: line (логотип, по умолчанию) | ring (кольцо) | wave (капля); confetti — конфетти в конце
 // uv — вид анимации сохранён уже при нынешнем значении по умолчанию (логотип)
-// zv — масштаб сохранён уже при нынешнем значении по умолчанию (75)
+// zoom — масштаб: в Telegram 75 %, в браузере 95 %; zv — сохранён уже при нынешнем значении по умолчанию
 // fd, fl — яркость флага страны на фоне «Обзора» в тёмной и светлой теме, %; 0 — без флага
-const LOOK_DEF = { mode: "auto", hue: null, sat: 80, bgHue: null, tint: 22, rb: 16, zoom: 75, zv: 1, fd: 30, fl: 60, grid: false, tab: "logo", skin: "toolza",
+const LOOK_DEF = { mode: "auto", hue: null, sat: 80, bgHue: null, tint: 22, rb: 16, zoom: WEB ? 95 : 75, zv: 2, fd: 30, fl: 60, grid: false, tab: "logo", skin: "toolza",
   ny: null, upd: "line", uv: 1, confetti: true };
 const UPD_ANIMS = [["line", "Логотип"], ["ring", "Кольцо"], ["wave", "Капля"]];
 const SKIN_RB = { cards: 20, toolza: 16 };
@@ -400,11 +400,13 @@ function loadLook() {
   if (!v || typeof v !== "object") v = { mode: pref("theme", "") || "auto", zoom: Number(pref("scale", "100")) || 100 };
   // Прежние 100 % — значение по умолчанию, сохранённое вместе с темой: один раз сменить на новое
   if (!v.zv && Number(v.zoom) === 100) v.zoom = LOOK_DEF.zoom;
+  // v1.3.5–1.3.6: 75 % были по умолчанию и в браузере, сохранялись вместе с любой настройкой
+  if (WEB && v.zv === 1 && Number(v.zoom) === 75) v.zoom = LOOK_DEF.zoom;
   // Кольцо сохранялось вместе с любой настройкой, пока было видом по умолчанию
   if (!v.uv && v.upd === "ring") v.upd = LOOK_DEF.upd;
   const L = Object.assign({}, LOOK_DEF, v);
   L.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(L.zoom) || LOOK_DEF.zoom));
-  L.zv = 1;
+  L.zv = LOOK_DEF.zv;
   ["fd", "fl"].forEach((k) => { L[k] = Number.isFinite(Number(L[k])) ? Math.min(100, Math.max(0, Number(L[k]))) : LOOK_DEF[k]; });
   if (!["auto", "dark", "light"].includes(L.mode)) L.mode = "auto";
   if (!["logo", "flag"].includes(L.tab)) L.tab = "logo";
