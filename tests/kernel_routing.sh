@@ -2,7 +2,7 @@
 # Маршрутизация туннелей на настоящем ядре: правила клиентов, «если туннель
 # упал» (unreachable под маршрутом), метка и правило «РФ напрямую», «куда идёт
 # адрес» — настоящими ip, ipset и iptables в отдельном сетевом пространстве.
-# Запуск: unshare -rn bash tests/kernel_routing.sh dist/awg2.sh КАТАЛОГ tunnels|rudirect|rpf|exits|dns|blocks|wgobf6|wgobfcli
+# Запуск: unshare -rn bash tests/kernel_routing.sh dist/awg2.sh КАТАЛОГ tunnels|rudirect|rpf|exits|dns|blocks|egress|wgobf6|wgobfcli
 # (или через tests/test_kernel_routing.py — он сам пропустит, если netns нет).
 # shellcheck disable=SC2034  # пути — для функций awg2, подключённых через eval
 set -u
@@ -27,7 +27,8 @@ bob	pub	10.23.45.3/32
 '; }
 xray_ru_on() { return 1; }
 pass=0 fail=0
-ok() { if eval "$2"; then echo "  OK   $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
+# С одним аргументом — это ok самого awg2 («√ готово»)
+ok() { if (( $# < 2 )); then echo "$1"; elif eval "$2"; then echo "  OK   $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
 rg() { ip -4 route get "$1" from "$2" iif awg0 ${3:+mark $3} 2>&1; }
 
 ip link set lo up
@@ -107,6 +108,85 @@ PY
   sleep 0.5
   cn() { nsenter -t "$1" -n python3 -I "$T/conn.py" "$2" "$3"; }
   sh_cn() { python3 -I "$T/conn.py" "$1" "$2"; }           # сам сервер
+elif [[ "$PART" == egress ]]; then
+  # Адрес выхода: клиенты за awg0 и wgobf0, у сервера основной 203.0.113.10 и
+  # вторые: 203.0.113.20 (тот же шлюз) и 198.51.100.20 (свой шлюз 198.51.100.1 —
+  # другой MAC на том же проводе). «Хостер» пускает адрес только через его шлюз.
+  # Сайты отвечают, с какого адреса к ним пришли; 77.88.8.8 — «РФ»
+  for c in nsenter python3 ipset curl; do command -v "$c" &>/dev/null || { echo "ПРОПУСК egress: нет $c"; exit 0; }; done
+  unshare -n sleep 600 & CA=$!; unshare -n sleep 600 & CW=$!; unshare -n sleep 600 & NET=$!; sleep 0.3
+  trap 'kill $CA $CW $NET 2>/dev/null' EXIT
+  ip link add awg0 mtu 1300 type veth peer name c0; ip link set c0 netns "$CA"
+  ip link add wgobf0 type veth peer name w0; ip link set w0 netns "$CW"
+  ip link add eth0 type veth peer name i0; ip link set i0 netns "$NET"
+  ip addr add 10.23.45.1/24 dev awg0; ip link set awg0 up
+  ip addr add 10.66.66.1/24 dev wgobf0; ip link set wgobf0 up
+  # Как на Ubuntu и Debian (systemd): убрали первый адрес сети — остальные остаются
+  echo 1 > /proc/sys/net/ipv4/conf/eth0/promote_secondaries
+  ip addr add 203.0.113.10/24 dev eth0; ip addr add 203.0.113.20/24 dev eth0; ip addr add 198.51.100.20/24 dev eth0
+  ip link set eth0 up; ip route add default via 203.0.113.1
+  nsenter -t "$CA" -n sh -c 'ip link set lo up; ip addr add 10.23.45.2/24 dev c0; ip link set c0 up; ip route add default via 10.23.45.1'
+  nsenter -t "$CW" -n sh -c 'ip link set lo up; ip addr add 10.66.66.2/24 dev w0; ip link set w0 up; ip route add default via 10.66.66.1'
+  nsenter -t "$NET" -n sh -c 'ip link set lo up; ip addr add 203.0.113.1/24 dev i0; ip link set i0 up
+    ip link add link i0 name gw2 type macvlan mode bridge && ip addr add 198.51.100.1/24 dev gw2 && ip link set gw2 up
+    ip addr add 9.9.9.9/32 dev lo; ip addr add 77.88.8.8/32 dev lo
+    for f in all i0 gw2; do echo 1 > /proc/sys/net/ipv4/conf/$f/arp_ignore; echo 0 > /proc/sys/net/ipv4/conf/$f/rp_filter; done
+    ip link show gw2 >/dev/null' || { echo "ПРОПУСК egress: нет macvlan"; exit 0; }
+  nsenter -t "$NET" -n sh -c 'iptables -A INPUT -i i0 -s 198.51.100.0/24 -j DROP; iptables -A INPUT -i gw2 -s 203.0.113.0/24 -j DROP
+    iptables -t mangle -A PREROUTING -s 203.0.113.10'
+  printf 'PORT=1\nWG_PORT=2\nNET=10.66.66.0/24\n' > "$WGOBF_STATE"
+  iptables -t nat -A POSTROUTING -s 10.23.45.0/24 -o eth0 -j MASQUERADE
+  iptables -t nat -A POSTROUTING -s 10.66.66.0/24 ! -o wgobf0 -j MASQUERADE
+  echo 1 > /proc/sys/net/ipv4/ip_forward
+  cat > "$T/srv.py" <<'PY'
+import socket, sys, threading
+def http(host, port):
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((host, port)); s.listen(16)
+    while True:
+        c, a = s.accept(); threading.Thread(target=talk, args=(c, a[0]), daemon=True).start()
+def talk(c, ip):
+    # Одно соединение — сколько угодно запросов: проверяется и уже открытое
+    try:
+        while c.recv(4096):
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(ip), ip.encode()))
+    except OSError:
+        pass
+def udp():
+    # Ответ больше MTU клиента и с запретом дробления: сервер шлёт ICMP «нужно дробить»
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.IPPROTO_IP, 10, 3); s.bind(("9.9.9.9", 9000))
+    while True:
+        try:
+            _, a = s.recvfrom(100)
+            s.sendto(a[0].encode(), a); s.sendto(b"x" * 1400, a)
+        except OSError:
+            pass
+if "9.9.9.9:80" in sys.argv:
+    threading.Thread(target=udp, daemon=True).start()
+for spec in sys.argv[1:]:
+    h, p = spec.rsplit(":", 1); threading.Thread(target=http, args=(h, int(p)), daemon=True).start()
+threading.Event().wait()
+PY
+  # Долгое соединение клиента: по строке на запрос — адрес, который увидел сайт, или DEAD
+  cat > "$T/long.py" <<'PY'
+import socket, time
+c = socket.create_connection(("9.9.9.9", 80), timeout=1)
+while True:
+    try:
+        c.sendall(b"GET / HTTP/1.1\r\n\r\n"); print(c.recv(4096).decode().rsplit("\n", 1)[1], flush=True)
+    except OSError:
+        print("DEAD", flush=True); break
+    time.sleep(0.2)
+PY
+  nsenter -t "$NET" -n python3 -I "$T/srv.py" 9.9.9.9:80 77.88.8.8:80 & S1=$!
+  python3 -I "$T/srv.py" 0.0.0.0:2222 & S2=$!               # «SSH» сервера — на всех адресах
+  trap 'kill $CA $CW $NET $S1 $S2 ${L1:-} 2>/dev/null' EXIT
+  sleep 0.5
+  see() { nsenter -t "$1" -n curl -s --max-time 2 "http://$2/" || echo NO; }              # кого видит сайт
+  knock() { if nsenter -t "$NET" -n curl -s --max-time 1 "http://$1:2222/" >/dev/null; then echo OPEN; else echo CLOSED; fi; }
+  udp_see() { nsenter -t "$1" -n python3 -I -c 'import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1); s.sendto(b"?", ("9.9.9.9", 9000)); print(s.recv(99).decode())'; }
+  # Пакеты с основного адреса, которые увидел «интернет», с прошлого вызова
+  from_main() { nsenter -t "$NET" -n iptables -t mangle -L PREROUTING -v -n -x -Z | awk '$0 ~ /203\.0\.113\.10 / {print $1}'; }
 elif [[ "$PART" == dns ]]; then
   # Шифрованный DNS: клиенты за awg0 и за wgobf0 (WG + обфускатор), «интернет» — свой
   # netns: его DNS на 1.1.1.1 отвечает «LEAK», а dnscrypt сервера на 127.0.2.1 — «DNSCRYPT»
@@ -380,6 +460,94 @@ ok "правило маршрутизации пропало — rublock_rules_o
 _rublock_set ON 0; rublock_run heal
 ok "выключили — правила и набор сняты, сеть России снова открыта" \
   '! ipset list -n awg2-rublock &>/dev/null && ! grep -q 0x52420000 <<< "$(ip rule show)" && [[ "$(cn "$CA" 77.88.8.8 443)" == OK* ]]'
+elif [[ "$PART" == egress ]]; then
+echo "── Адрес выхода: клиенты видны со второго адреса, сервер — с основного ──"
+EGRESS_DIR="$T/egress"; EGRESS_CONF="$EGRESS_DIR/egress.conf"; EGRESS_LOG="$T/egress.log"; EGRESS_SCRIPT="$T/egress.sh"
+EGRESS_SVC="http://9.9.9.9/"; XRAY_CHECK_URL="http://9.9.9.9/"; WGOBF_CLIENTS="$T/none"; CERT_STATE="$T/none"; XRAY_CONF="$T/none"
+write_unit() { cat > "$T/$1"; }; remove_unit() { :; }; networkd_keep_rules() { :; }
+client_files() { :; }; web_conf_get() { :; }; wgobf_installed() { return 0; }
+# Тот же путь, что на сервере: правила ставит записанный служебный скрипт
+heal() { bash "$EGRESS_SCRIPT" heal; }
+A=203.0.113.10 B=203.0.113.20 B2=198.51.100.20
+both() { echo "$(see "$CA" 9.9.9.9) $(see "$CW" 9.9.9.9)"; }
+ok "до включения оба клиента видны с основного адреса" '[[ "$(both)" == "$A $A" ]]'
+ok "список: основной и два вторых ($(egress_rows | tr "\t\n" " ;"))" '[[ "$(egress_rows | tr "\t\n" " ;")" == "$A eth0 main;$B2 eth0 free;$B eth0 free;" ]]'
+ok "основной адрес как второй — отказ, ничего не изменилось" '! egress_enable $A &>"$T/o" && grep -q "основной адрес" "$T/o" && ! egress_on'
+ok "адреса нет на сервере — отказ" '! egress_enable 203.0.113.99 &>"$T/o" && grep -q "на сервере нет" "$T/o" && ! egress_on'
+nsenter -t "$CA" -n python3 -I "$T/long.py" > "$T/long" & L1=$!; sleep 0.6
+ok "долгое соединение открыто с основного адреса" '[[ "$(tail -1 "$T/long")" == $A ]]'
+r=0; egress_enable $B > "$T/o" 2>&1 || r=$?
+ok "включение: выход с $B, шлюз сервера, служебный скрипт записан" \
+  '(( r == 0 )) && [[ "$(_egress_get ADDR) $(_egress_get GW)" == "$B " && -x "$EGRESS_SCRIPT" ]] || { cat "$T/o" "$EGRESS_LOG"; false; }'
+from_main >/dev/null
+ok "клиент AWG и клиент обфускатора видны с $B" '[[ "$(both)" == "$B $B" ]]'
+ok "UDP — тоже (а «нужно дробить» от сервера — ниже, в счёте пакетов)" '[[ "$(udp_see "$CA")" == $B ]]'
+sleep 2
+ok "открытое до включения соединение оборвано, а не живёт с основного адреса" '[[ "$(tail -1 "$T/long")" == DEAD ]]'
+n=$(from_main); ok "ни одного пакета с основного адреса за это время: $n" '[[ "$n" == 0 ]]'
+ok "сам сервер — с основного адреса" '[[ "$(curl -s --max-time 2 http://9.9.9.9/)" == $A ]]'
+ok "вход: основной открыт, второй закрыт, на пинг не отвечает" \
+  '[[ "$(knock $A)" == OPEN && "$(knock $B)" == CLOSED ]] && ! nsenter -t "$NET" -n ping -c1 -W1 $B &>/dev/null'
+ok "правила на месте, повтор — без дублей" \
+  'egress_rules_ok && bash "$EGRESS_SCRIPT" apply && egress_rules_ok && [[ "$(iptables-save | grep -c awg2-egress)" == 5 ]]'
+# awg0 перезапустили или другая программа поставила свой NAT первым
+iptables -t nat -I POSTROUTING 1 -s 10.23.45.0/24 -o eth0 -j MASQUERADE
+ok "чужой MASQUERADE встал раньше — это видно, и сторож возвращает SNAT на место" \
+  '! egress_rules_ok && heal && egress_rules_ok && [[ "$(see "$CA" 9.9.9.9)" == $B ]]'
+iptables -t nat -D POSTROUTING -s 10.23.45.0/24 -o eth0 -j MASQUERADE
+iptables-save -t nat | grep -v awg2-egress | iptables-restore
+ok "стёрли только NAT — соединение с основного адреса не живёт (вторая защита)" '[[ "$(see "$CA" 9.9.9.9)" == NO ]]'
+iptables-save -t mangle | grep -v awg2-egress | iptables-restore
+nsenter -t "$CA" -n python3 -I "$T/long.py" > "$T/long" & L1=$!; sleep 0.6
+heal; sleep 2
+ok "правила стёрты целиком — вернулись; что успело уйти с основного адреса, оборвано" \
+  '[[ "$(head -1 "$T/long") $(tail -1 "$T/long")" == "$A DEAD" && "$(see "$CA" 9.9.9.9)" == $B ]]'
+# После перезагрузки порядок адресов бывает другим
+ip addr del $A/24 dev eth0; ip addr add $A/24 dev eth0; ip route replace default via 203.0.113.1
+ok "второй адрес стал первым — Endpoint клиентов всё равно основной" \
+  '[[ "$(ip -4 -o addr show dev eth0 | awk "NR == 1 {print \$4}")" != $A/24 && "$(egress_probe)" == ok && "$(public_ip)" == $A && "$(_egress_main)" == $A ]]'
+echo "── адрес пропал: клиенты остановлены, основной не показан ──"
+ip addr del $B/24 dev eth0; ip route replace default via 203.0.113.1; heal; from_main >/dev/null
+ok "оба клиента без интернета, отметка для бота есть" '[[ "$(both)" == "NO NO" ]] && egress_lost'
+n=$(from_main); ok "с основного адреса не ушло ничего: $n" '[[ "$n" == 0 ]]'
+ok "к соседям и к самому серверу клиент ходит" \
+  'nsenter -t "$CA" -n ping -c1 -W1 10.66.66.2 &>/dev/null && [[ "$(nsenter -t "$CA" -n curl -s --max-time 2 http://10.23.45.1:2222/)" == 10.23.45.2 ]]'
+ok "«куда идёт адрес» говорит, почему" '[[ "$(diag_route alice 9.9.9.9)" == *held*"адреса выхода"* ]]'
+ok "проверка бота: lost" '[[ "$(egress_probe)" == lost ]]'
+ip addr add $B/24 dev eth0; heal
+ok "адрес вернулся — клиенты снова с него, отметка снята" '[[ "$(both)" == "$B $B" && -z "$(_egress_get LOST)" && "$(egress_probe)" == ok ]]'
+echo "── второй адрес со своим шлюзом, «РФ напрямую» и туннель ──"
+r=0; egress_enable $B2 > "$T/o" 2>&1 || r=$?
+ok "шлюз найден сам, прежний адрес сменён" '(( r == 0 )) && [[ "$(_egress_get ADDR) $(_egress_get GW)" == "$B2 198.51.100.1" ]] || { cat "$T/o" "$EGRESS_LOG"; false; }'
+ok "оба клиента видны с $B2, пробных правил не осталось" \
+  '[[ "$(both)" == "$B2 $B2" ]] && ! grep -qE "lookup 204|^296:" <<< "$(ip rule show)"'
+ok "сервер — с основного; прямой выход Xray (сокет с адресом выхода) — с $B2" \
+  '[[ "$(curl -s --max-time 2 http://9.9.9.9/)" == $A && "$(curl -s --max-time 2 --interface $B2 http://9.9.9.9/)" == $B2 ]]'
+# Клиент в туннеле (WARP) и «РФ напрямую»: метка и правило 90, как ставит rudirect
+ip tuntap add mode tun dev warp0; ip addr add 172.16.0.2/32 dev warp0; ip link set warp0 up
+ip route add default dev warp0 table 200; ip rule add from 10.23.45.2 lookup 200 priority 200
+iptables -t mangle -A PREROUTING -i awg0 -d 77.88.0.0/16 -j MARK --set-xmark "$RUDIRECT_MARK"; ip rule add fwmark "$RUDIRECT_MARK" lookup main priority 90
+echo 1 > /proc/sys/net/ipv4/conf/eth0/rp_filter; bash "$EGRESS_SCRIPT" apply
+ok "клиент в WARP: зарубежное — в туннель, РФ — с $B2 (и при строгом rp_filter)" \
+  '[[ "$(rg 9.9.9.9 10.23.45.2)" == *"dev warp0"* && "$(see "$CA" 77.88.8.8)" == $B2 ]]'
+ip rule del from 10.23.45.2 lookup 200 priority 200; ip link del warp0
+# Перезапуск systemd-networkd снимает чужие правила: до сторожа клиент упирается в чужой шлюз
+from_main >/dev/null
+ip rule flush; ip rule add lookup main priority 32766; ip rule add lookup default priority 32767; ip rule add fwmark "$RUDIRECT_MARK" lookup main priority 90
+ok "правила маршрутов слетели — клиент без интернета, но не с основного адреса" '[[ "$(see "$CA" 9.9.9.9)" == NO && "$(from_main)" == 0 ]]'
+ok "сторож вернул" '! egress_rules_ok && heal && egress_rules_ok && [[ "$(see "$CA" 9.9.9.9) $(see "$CA" 77.88.8.8)" == "$B2 $B2" ]]'
+ip addr del $B2/24 dev eth0; heal; from_main >/dev/null
+ok "адрес пропал: стоит и обычный трафик, и «РФ напрямую»" '[[ "$(see "$CA" 9.9.9.9) $(see "$CA" 77.88.8.8)" == "NO NO" && "$(from_main)" == 0 ]]'
+ip addr add $B2/24 dev eth0; heal
+ok "вернулся — работают" '[[ "$(see "$CA" 9.9.9.9) $(see "$CA" 77.88.8.8)" == "$B2 $B2" ]]'
+ok "указан неверный шлюз — отказ, прежняя настройка работает" \
+  '! egress_enable $B2 198.51.100.77 &>"$T/o" && grep -q "не выйти" "$T/o" && [[ "$EGRESS_WHY" == nopath && "$(see "$CA" 9.9.9.9)" == $B2 ]]'
+ok "вход можно открыть и закрыть" 'egress_close off &>/dev/null; o=$(knock $B2); egress_close on &>/dev/null; [[ "$o" == OPEN && "$(knock $B2)" == CLOSED ]]'
+echo "── выключение ──"
+egress_disable > "$T/o" 2>&1
+ok "клиенты снова с основного, правил, маршрутов и меток не осталось" \
+  '[[ "$(both)" == "$A $A" ]] && ! grep -q awg2-egress <<< "$(iptables-save)" \
+   && ! grep -qE "^(89|29[6-9]):" <<< "$(ip rule show)" && [[ -z "$(ip route show table 203 2>/dev/null)" ]]'
 elif [[ "$PART" == dns ]]; then
 echo "── Шифрованный DNS: перехват с awg0 и wgobf0 на настоящем трафике ──"
 ok "без перехвата DNS клиента обфускатора уходит в интернет открыто, DoT открыт" \

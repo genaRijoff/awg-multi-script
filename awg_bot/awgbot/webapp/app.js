@@ -135,6 +135,7 @@ async function post(path, body = {}, bg = false, ms = 0) {
     const e = new Error(d.error || `HTTP ${r.status}`);
     e.log = d.log || "";
     e.rc = d.rc;
+    e.data = d.data;
     throw e;
   }
   return d;
@@ -4258,6 +4259,7 @@ route(/^\/server$/, async (ctx) => {
       menuItem("🚫 VK и Max мимо VPN", "клиенты VPN не ходят через сервер в сети VK", () => go("/server/vkblock")),
       menuItem("🇷🇺 РФ мимо VPN", "клиенты VPN не ходят через сервер в сети России", () => go("/server/rublock")),
       menuItem("✉️ Почта: порт 25", "клиенты VPN не шлют почту через сервер — спам не уйдёт", () => go("/server/smtp")),
+      menuItem("📤 Адрес выхода", "сайты видят второй адрес сервера, а не основной", () => go("/server/egress")),
       d.exists ? menuItem("📍 Точки входа", "клиенты через другой сервер (каскад) — свой Endpoint", () => go("/server/entries")) : null,
       amzOn ? menuItem("🐳 Перенос из Amnezia", amz.migrated ? "сделан — вернуть или удалить контейнер"
         : "сервер из Docker-контейнера, клиенты без перевыдачи", () => go("/server/amnezia")) : null,
@@ -4403,6 +4405,66 @@ route(/^\/server\/smtp$/, async (ctx) => {
         + "сервер напрямую почтовым серверам — и спам тоже.", "Порт 25 открыт", ["smtpblock", "off"]))
         : btn("🔒 Закрыть порт 25", (b) => quick(b, "Порт 25 закрыт", ["smtpblock", "on"]), "btn-primary")),
     hint("Соединения к самому серверу и его собственная почта не трогаются. Счётчик сбрасывается при перезагрузке."));
+});
+
+// Адрес выхода: клиенты подключаются к основному адресу, а выходят со второго.
+// Проверяет адрес и ставит правила awg2; не вышло — он говорит, чего не хватает:
+// busy — на адресе вход (SSH, панель, клиенты), nopath — нужен шлюз
+route(/^\/server\/egress$/, async (ctx) => {
+  const d = (await call("egress", "status")) || {};
+  const on = !!d.enabled, free = (d.addrs || []).filter((a) => a.role === "free");
+  const gw = h("input", { placeholder: "Обычно не нужен: найдётся сам", inputmode: "decimal", autocomplete: "off",
+    "aria-label": "Шлюз второго адреса" });
+  const enable = (b, addr, open) => busy(b, async (here) => {
+    const g = gw.value.trim();
+    if (g && !validIp(g)) throw new Error("Шлюз — IPv4-адрес");
+    if (!open && !await confirmTg(`Выпускать клиентов с ${addr}? Открытые соединения клиентов оборвутся и откроются `
+      + "заново. Вход на этот адрес закроется: SSH, панель и клиенты — только через основной.")) return;
+    toast("Проверяю выход с " + addr + "…", 6000);
+    let r;
+    try { r = await callR(["egress", "on", addr, g || "auto"].concat(open ? ["open"] : []), { timeout: 240 }); } catch (e) {
+      const why = (e.data || {}).why;
+      if (why === "busy" && here()) {
+        if (await confirmTg(e.message + ". Включить, оставив вход открытым? Тогда сканер сможет связать этот адрес с основным."))
+          setTimeout(() => enable(b, addr, true));
+        return;
+      }
+      if (why === "nopath" && here()) gw.focus();
+      throw e;
+    }
+    haptic(); toast("✅ " + outcome(r.log, "Адрес выхода включён"), 5000);
+    if (here()) render();
+  });
+  ctx.put(title("📤 Адрес выхода"),
+    hint("Клиенты подключаются к основному адресу сервера, а сайты и приложения видят второй. Второй пропал — клиенты "
+      + "остановлены, а не ушли с основного."),
+    h("div", { class: "card", "data-name": "egress-status" },
+      kv("Статус", !on ? h("span", { class: "muted" }, "○ выключено") : d.lost ? h("span", { class: "bad" }, "▲ адреса нет на сервере")
+        : d.active ? h("span", { class: "ok" }, "● включено") : h("span", { class: "warn" }, "▲ правила не на месте")),
+      kv("Основной", h("span", { class: "mono" }, d.main || "—")),
+      on ? kv("Выход", h("span", { class: "mono" }, d.addr)) : null,
+      on && d.seen && d.seen !== d.addr ? kv("Снаружи", h("span", { class: "mono" }, d.seen)) : null,
+      on && d.gw ? kv("Шлюз", h("span", { class: "mono" }, d.gw)) : null,
+      on ? kv("Вход на него", d.closed ? h("span", { class: "ok" }, "закрыт") : h("span", { class: "warn" }, "открыт")) : null,
+      on && d.lost ? h("div", { class: "small warn" }, "Клиенты остановлены с " + fmtTime(d.lost) + ". Верни адрес в настройках "
+        + "сети — заработает само за минуту. Или выбери другой.") : null,
+      on && !d.closed ? h("div", { class: "small muted" }, "По службам на нём сканер может связать его с основным.") : null),
+    free.length ? [h("h2", {}, on ? "Сменить адрес" : "Выходить с адреса"),
+      h("div", { class: "card list", "data-name": "egress-addrs" }, free.map((a) => h("div", { class: "item",
+        onclick: (ev) => enable(ev.currentTarget, a.addr) },
+      h("div", { class: "main" }, h("div", { class: "title mono" }, a.addr), h("div", { class: "sub" }, a.dev)),
+      h("div", { class: "side" }, "›")))),
+      h("label", {}, "Шлюз этого адреса"), gw]
+      : !on ? hint("Второго адреса на сервере нет. Возьми его у хостера и добавь в настройки сети — он появится здесь.") : null,
+    h("div", { class: "actions" },
+      on ? (d.closed ? btn("🔓 Открыть вход", (b) => quickAsk(b, "Открыть вход на второй адрес? По одинаковым службам сканер "
+        + "сможет связать его с основным.", "Вход открыт", ["egress", "close", "off"]))
+        : btn("🔒 Закрыть вход", (b) => quick(b, "Вход закрыт", ["egress", "close", "on"]))) : null,
+      on ? btn("⏹ Выключить", (b) => quickAsk(b, "Выключить? Клиенты снова выйдут с основного адреса — сайты увидят его.",
+        "Адрес выхода выключен", ["egress", "off"])) : null,
+      btn("📜 Журнал", () => go("/log/egress"))),
+    hint("Клиенты в WARP, Xray и exit-нодах идут, как шли. Сам сервер — обновления, бот, туннели — выходит с основного. "
+      + "Только IPv4."));
 });
 
 // Перенос из Amnezia (Docker): сервер AWG из контейнера приложения AmneziaVPN — в awg0
@@ -7142,7 +7204,8 @@ const LOGS = { manager: "awg2 — действия", install: "Компонен�
   expire: "Сроки клиентов", warp: "WARP", "warp-health": "WARP health-check", usque: "usque (WARP MASQUE)", xray: "Xray",
   "xray-routing": "Маршруты Xray", tun2socks: "tun2socks", exits: "Exit-ноды", cascade: "Каскад", dns: "dnscrypt-proxy",
   "dns-health": "DNS health-check", wgobf: "WG + обфускатор", bot: "Telegram-бот", antiscan: "Антисканер",
-  vkblock: "VK и Max мимо VPN", rublock: "РФ мимо VPN", rudirect: "РФ напрямую", tunfail: "Если туннель упал" };
+  vkblock: "VK и Max мимо VPN", rublock: "РФ мимо VPN", rudirect: "РФ напрямую", tunfail: "Если туннель упал",
+  egress: "Адрес выхода" };
 
 route(/^\/log\/([a-z0-9-]+)$/, async (ctx, name) => {
   const r = await callR(["log", name, "150"]);

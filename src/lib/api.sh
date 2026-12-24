@@ -167,6 +167,10 @@ _api_status() {
       _kv server.online:n "$(awg show "$AWG_IF" latest-handshakes 2>/dev/null \
         | awk -v now="$(date +%s)" '$2 > 0 && now - $2 < 180' | wc -l)"
     fi
+    # Адрес выхода — для оповещений бота: пропал — клиенты остановлены
+    if egress_on; then
+      _kv egress.on:b 1; _kv egress.addr "$(egress_addr)"; _kv egress.lost:n "$(_egress_get LOST)"
+    fi
     _kv tunnels.warp "$(_api_tun warp_is_up "$WARP_CONF" "$USQUE_CONF")"
     _kv tunnels.warp_failed:b "$(_b warp_failed)"
     _kv tunnels.warp_block:b "$(_b tunfail_block warp)"
@@ -1384,6 +1388,35 @@ _api_smtpblock() {
   esac
 }
 
+# ── Адрес выхода ──────────────────────────────────────────
+_api_egress() {
+  local a="${1:-status}" on=0 rc=0
+  shift || true
+  case "$a" in
+    status)
+      egress_on && on=1
+      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b egress_rules_ok || echo 0)"
+        _kv main "$(_egress_main)"; _kv addr "$(egress_addr)"
+        egress_rows | _kvr addrs addr dev role
+        if (( on )); then
+          _kv seen "$(_egress_get SEEN)"; _kv gw "$(_egress_get GW)"; _kv lost:n "$(_egress_get LOST)"
+          _kv closed:b "$( [[ "$(_egress_get CLOSE)" != 0 ]] && echo 1 || echo 0)"
+        fi
+      } | api_obj ;;
+    probe) { _kv state "$(egress_probe)"; _kv addr "$(egress_addr)"; } | api_obj ;;
+    on)
+      [[ -n "${1:-}" ]] || { _api_usage "egress on АДРЕС [ШЛЮЗ|auto] [open]"; return; }
+      egress_enable "$@" || rc=$?
+      # Почему нет: busy — адресом пользуются для входа, nopath — нужен шлюз
+      { _kv why "$EGRESS_WHY"; _kv addr "$(egress_addr)"; } | api_obj
+      return "$rc" ;;
+    off) egress_disable ;;
+    close) [[ "${1:-}" =~ ^(on|off)$ ]] || { _api_usage "egress close on|off"; return; }
+           egress_close "$1" ;;
+    *) _api_usage "egress status|probe|on АДРЕС [ШЛЮЗ|auto] [open]|off|close on|off" ;;
+  esac
+}
+
 # ── Перенос из Amnezia (Docker) ───────────────────────────
 # Страна сервера (флаг в шапке панели): вручную или снова по геосервисам;
 # refresh — спросить геосервисы сейчас, не дожидаясь суток
@@ -1440,7 +1473,8 @@ _api_log() {
     antiscan) file="$ANTISCAN_LOG" ;;   vkblock) file="$VKBLOCK_LOG" ;;
     rublock) file="$RUBLOCK_LOG" ;;
     rudirect) file="$RUDIRECT_LOG" ;;   tunfail) file="$TUNFAIL_LOG" ;;
-    *) _api_usage "log manager|install|module|expire|cascade|warp-health|dns-health|usque|awg|warp|xray|xray-routing|tun2socks|exits|dns|wgobf|bot|web|antiscan|vkblock|rublock|rudirect|tunfail [строк]"; return ;;
+    egress) file="$EGRESS_LOG" ;;
+    *) _api_usage "log manager|install|module|expire|cascade|warp-health|dns-health|usque|awg|warp|xray|xray-routing|tun2socks|exits|dns|wgobf|bot|web|antiscan|vkblock|rublock|rudirect|tunfail|egress [строк]"; return ;;
   esac
   if [[ -n "$file" ]]; then
     [[ -f "$file" ]] || { info "Журнала $file нет"; return 0; }
@@ -1688,7 +1722,7 @@ _api_readonly() {
     "tunnels clients"|"warp status"|"warp probe"|"warp countries"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
     "cascade diag"|"dns status"|"wgobf status"|"wgobf clients"|"wgobf presets"|"update status"|"update check"|"update changelog"|\
     "bot status"|"cert "|"cert status"|"cert find"|"web status"|"antiscan status"|"amnezia "|"amnezia status"|\
-    "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;
+    "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"egress "|"egress status"|"egress probe"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;
   esac
   return 1
 }
@@ -1752,6 +1786,7 @@ api_dispatch() {
     vkblock) _api_vkblock "$@" ;;
     rublock) _api_rublock "$@" ;;
     smtpblock) _api_smtpblock "$@" ;;
+    egress) _api_egress "$@" ;;
     amnezia) _api_amnezia "$@" ;;
     country) _api_country "$@" ;;
     uninstall) _api_uninstall "$@" ;;
@@ -1761,7 +1796,7 @@ api_dispatch() {
     profile) _api_profile "$@" ;;
     help)
       echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
-      echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock rudirect amnezia country uninstall log job version"
+      echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock egress rudirect amnezia country uninstall log job version"
       echo "Подсказка по разделу: awg2 api РАЗДЕЛ" ;;
     *) err "Неизвестная команда: $cmd — awg2 api help"; return 2 ;;
   esac
@@ -1786,7 +1821,7 @@ _api_shown() {  # команда [аргументы]
   case "$1 ${2:-}" in
     "server params"*) echo "server params ${3:-}" ;;
     clients*|client*|server*|module*|backup*|tunnels*|traffic*|entry*|cascade*|update*|antiscan*|vkblock*|\
-      rublock*|smtpblock*|rudirect*|uninstall*|amnezia*|dns*|country*|"xray sub"|"xray check") echo "$*" ;;
+      rublock*|smtpblock*|egress*|rudirect*|uninstall*|amnezia*|dns*|country*|"xray sub"|"xray check") echo "$*" ;;
     *) echo "$1${2:+ $2}" ;;
   esac
 }
@@ -1825,6 +1860,7 @@ api_main() {
     vkblock_watchdog || true
     rublock_watchdog || true
     smtpblock_watchdog || true
+    egress_watchdog || true
     kfix_watchdog || true
     xray_sub_watchdog || true
     rudirect_watchdog || true

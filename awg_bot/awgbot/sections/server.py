@@ -70,6 +70,7 @@ async def screen(target: ui.Target) -> None:
         ("🚫 VK и Max", "vk"),
         ("🇷🇺 РФ мимо VPN", "rub"),
         ("✉️ Почта: порт 25", "smtp"),
+        ("📤 Адрес выхода", "egr"),
         ("🐳 Перенос из Amnezia", "amz") if amz else None,
         ("♻️ Перезагрузка", act.data("reboot")),
         ("⚠️ Сбросить", act.data("reset")) if exists else None,

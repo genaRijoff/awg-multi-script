@@ -483,7 +483,8 @@ _helpers_refresh_run() {  # отметка штамп
   rublock_on && _rublock_emit &>/dev/null
   smtpblock_on && _smtpblock_emit &>/dev/null
   rudirect_on && _rudirect_emit &>/dev/null
-  if rublock_on || rudirect_on; then networkd_keep_rules; fi
+  egress_on && _egress_emit &>/dev/null
+  if rublock_on || rudirect_on || egress_on; then networkd_keep_rules; fi
   # Прежние версии оставляли включённым упавший туннель, когда включали другой:
   # после перезагрузки поднимались оба
   if warp_failed && [[ -n "$(tunnel_conflict warp)" ]]; then warp_down quiet &>/dev/null; fi

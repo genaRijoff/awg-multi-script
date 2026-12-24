@@ -2538,7 +2538,8 @@ with open(XRC, "w") as f:
     json.dump({"inbounds": [{"protocol": "tun", "tag": "tun"}, {"protocol": "socks", "tag": "evil\u001b[2J"}, "x", ["y"],
                             {"protocol": "socks", "tag": ["list"]}],
                "outbounds": [{"protocol": "vless", "tag": "a"}, {"protocol": "vless", "tag": "b"},
-                             {"protocol": "freedom", "tag": "direct"}, {"protocol": "vless", "tag": ["z"]}],
+                             {"protocol": "freedom", "tag": "direct", "sendThrough": "198.51.100.20"},
+                             {"protocol": "vless", "tag": ["z"]}],
                "routing": {"balancers": "oops", "rules": [
                    {"inboundTag": ["tun"], "outboundTag": "b"}, {"inboundTag": [["x"]], "outboundTag": "a"},
                    {"outboundTag": ["a"]}, "junk"]}}, f)
@@ -2548,6 +2549,7 @@ chk("Xray из бэкапа: правило своего tun с чужим те�
     rc == 0 and out.strip().splitlines()[-1] == "b" and "\x1b" not in out and "Traceback" not in err
     and [r for r in xc["routing"]["rules"] if r.get("inboundTag")] == [{"inboundTag": ["tun-in", "socks-in"], "outboundTag": "b"}],
     [out, err[-300:], xc["routing"]])
+chk("«Адрес выхода» прежнего сервера (sendThrough) из бэкапа не берётся", "sendThrough" not in json.dumps(xc), xc["outbounds"])
 chk("адрес tun2socks не по формату не восстановлен", not os.path.exists(os.path.join(ROOT, "etc/tun2socks/proxy.txt")))
 with open(os.path.join(ROOT, "etc/dnscrypt-proxy/dnscrypt-proxy.toml")) as f:
     toml = f.read()
@@ -4407,8 +4409,7 @@ chk("включение без годного списка — отказ, вы�
 rc, out, _ = bash(ASPRE + 'vkblock_remove; ls "$VKBLOCK_DIR" "$VKBLOCK_SCRIPT" 2>&1')
 chk("удаление вместе со скриптом: каталог и скрипт убраны", out.count("No such file") == 2, out)
 
-# ══ часть: рф
-print("\n── РФ напрямую, если туннель упал, куда идёт адрес ──")
+# ══ часть: общее
 # ip rule / ip route — эмулятор (tests/ipemu.py): правила и таблицы в файлах,
 # route get — по приоритетам правил и меткам, как ядро; живые устройства — LINKS.
 RTBIN = os.path.join(TMP, "rtbin")
@@ -4449,18 +4450,6 @@ def rt_table(t):
         return []
 
 
-# Обновление awg2: туннель уже работает — правило «к клиентам — по main» ставится
-# сразу и одно; без туннелей — не нужно
-rc, out, _ = rbash(REFRESH + 'rm -rf "$RT_DIR"; helpers_refresh; ip rule show; echo ===; '
-                   'ip rule add from 10.23.45.2 lookup 200 priority 200; echo old > "$STATE_DIR/version"; helpers_refresh; '
-                   'echo old > "$STATE_DIR/version"; helpers_refresh; ip rule show; '
-                   'ip route get 10.23.45.3 from 10.23.45.2; rm -rf "$RT_DIR"')
-before, _, after = out.partition("===")
-chk("обновление awg2: туннель работает — клиенты в нём сразу видят соседей (к подсети — по main, правило одно); без туннеля — не нужно",
-    "suppress_prefixlength" not in before and after.count("from all to 10.23.45.0/24 lookup main suppress_prefixlength 0") == 1
-    and "10.23.45.3 from 10.23.45.2 dev awg0" in after and "lookup 200" in after, out)
-
-
 def rt_reset():
     shutil.rmtree(RT_DIR, ignore_errors=True)
     os.makedirs(RT_DIR)
@@ -4474,6 +4463,20 @@ def links(*devs):
 def route_get(src, dst, mark=""):
     rc, out, err = rbash(f'ip -4 route get {dst} from {src} iif awg0 {"mark " + mark if mark else ""}')
     return rc, (out + err).strip()
+
+
+# ══ часть: рф
+print("\n── РФ напрямую, если туннель упал, куда идёт адрес ──")
+# Обновление awg2: туннель уже работает — правило «к клиентам — по main» ставится
+# сразу и одно; без туннелей — не нужно
+rc, out, _ = rbash(REFRESH + 'rm -rf "$RT_DIR"; helpers_refresh; ip rule show; echo ===; '
+                   'ip rule add from 10.23.45.2 lookup 200 priority 200; echo old > "$STATE_DIR/version"; helpers_refresh; '
+                   'echo old > "$STATE_DIR/version"; helpers_refresh; ip rule show; '
+                   'ip route get 10.23.45.3 from 10.23.45.2; rm -rf "$RT_DIR"')
+before, _, after = out.partition("===")
+chk("обновление awg2: туннель работает — клиенты в нём сразу видят соседей (к подсети — по main, правило одно); без туннеля — не нужно",
+    "suppress_prefixlength" not in before and after.count("from all to 10.23.45.0/24 lookup main suppress_prefixlength 0") == 1
+    and "10.23.45.3 from 10.23.45.2 dev awg0" in after and "lookup 200" in after, out)
 
 
 def ru_list(n=2500, width=18):
@@ -5025,6 +5028,186 @@ chk("smtpblock off: правила IPv4 и IPv6 сняты, статус вык�
     r.get("ok") and sm_mangle(4) == [] and sm_mangle(6) == [] and d.get("enabled") is False, [r, sm_mangle(4), d])
 rc, out, _ = rbash('bash "$SMTPBLOCK_SCRIPT" apply; echo "rc=$?"')
 chk("выключено — служба при загрузке ничего не ставит", "rc=0" in out and sm_mangle(4) == [], out)
+links()
+
+# ══ часть: выход
+print("\n── Адрес выхода: клиенты выходят со второго адреса сервера ──")
+# Правила на настоящем ядре — tests/kernel_routing.sh egress; здесь — api, отказы,
+# службы, Xray, ремонт. iptables с таблицами, адреса, «интернет» и ss — из файлов
+EGBIN, EGF = os.path.join(TMP, "egbin"), os.path.join(TMP, "eg")
+os.makedirs(EGBIN)
+os.makedirs(EGF)
+EG_IPT = """#!/usr/bin/env python3
+import json, os, sys
+f, me, a = os.environ["EGF"] + "/ipt.json", os.path.basename(sys.argv[0]), sys.argv[1:]
+try: T = json.load(open(f))
+except (OSError, ValueError): T = {}
+def act(t, w):
+    op, c, r = w[0], w[1], w[2:]
+    rows = T.setdefault(t, [])
+    if op == "-I" and r[:1] == ["1"]: r = r[1:]
+    x = [c, " ".join(r)]
+    if op in ("-C", "-D") and x not in rows: sys.exit(1)
+    if op == "-I": rows.insert(0, x)
+    elif op == "-A": rows.append(x)
+    elif op == "-D": rows.remove(x)
+t = a[a.index("-t") + 1] if "-t" in a else "filter"
+if me == "iptables-save":
+    for c, r in T.get(t, []): print("-A " + c + " " + r)
+elif me == "iptables-restore":
+    if os.path.exists(os.environ["EGF"] + "/ipt-broken"): sys.exit(1)
+    for ln in sys.stdin.read().split("\\n"):
+        if ln[:1] == "*": t = ln[1:]
+        elif ln[:1] == "-": act(t, ln.split())
+else:
+    if "-t" in a: del a[a.index("-t"):a.index("-t") + 2]
+    act(t, a)
+json.dump(T, open(f, "w"))
+"""
+for n, t in (("iptables", EG_IPT), ("iptables-save", EG_IPT), ("iptables-restore", EG_IPT),
+             ("ip", """#!/usr/bin/env bash
+if [[ "$1 $2 $3" == "-4 -o addr" ]]; then
+  n=0; while read -r a d; do n=$((n + 1)); [[ "$*" == *" dev "* && "$*" != *" dev $d"* ]] || echo "$n: $d    inet $a scope global $d"; done < "$EGF/addrs"; exit 0
+fi
+PATH="${PATH//"$(dirname "$0"):"/}" exec "$RTBIN/ip" "$@"   # эмулятор ищет следующий ip — не этот
+"""), ("curl", """#!/usr/bin/env bash
+for ((i = 1; i <= $#; i++)); do [[ "${!i}" == --interface ]] && { j=$((i + 1)); a="${!j}"; }; done
+r=$(awk -v a="${a:-}" '$1 == a {print $2}' "$EGF/net"); [[ -n "$r" ]] || exit 28
+[[ "$*" == *"-o /dev/null"* ]] || echo "$r"
+"""), ("ss", """#!/usr/bin/env bash
+[[ "$1" == -Hltnp ]] && cat "$EGF/ss" 2>/dev/null; exit 0
+""")):
+    with open(os.path.join(EGBIN, n), "w") as f:
+        f.write(t)
+    os.chmod(os.path.join(EGBIN, n), 0o755)
+EGENV = dict(RTENV, PATH=EGBIN + ":" + RTENV["PATH"], EGF=EGF, RTBIN=RTBIN, XRAY_CHECK_URL="https://probe.example/")
+EGPRE = RTPRE + f'export PATH="{EGBIN}:$PATH" EGF="{EGF}" RTBIN="{RTBIN}"; '
+B1, B2 = "203.0.113.10", "198.51.100.20"
+EGNETS = ["10.23.45.0/24", "10.77.1.0/24"]     # awg0 и WG + обфускатор
+os.makedirs(os.path.join(ROOT, "etc/awg-wgobf"), exist_ok=True)
+with open(os.path.join(ROOT, "etc/awg-wgobf/state"), "w") as f:
+    f.write("NET=10.77.1.0/24\nPORT=5555\n")
+
+
+def eg_put(name, text=None):
+    p = os.path.join(EGF, name)
+    if text is None:
+        if os.path.exists(p):
+            os.remove(p)
+    else:
+        with open(p, "w") as f:
+            f.write(text)
+
+
+def eg_status():
+    return api("egress", "status", env=EGENV).get("data") or {}
+
+
+def eg_ipt(t):
+    try:
+        rows = json.load(open(os.path.join(EGF, "ipt.json"))).get(t, [])
+    except (OSError, ValueError):
+        return []
+    return [" ".join(x) for x in rows if "awg2-egress" in x[1]]
+
+
+rt_reset()
+eg_put("addrs", f"{B1}/24 eth0\n{B2}/24 eth0\n10.8.0.1/24 docker0\n")
+eg_put("net", f"{B1} {B1}\n{B2} {B2}\n")
+XRC = os.path.join(ROOT, "xray-egress.json")
+XR_OUT = [{"tag": "proxy", "protocol": "vless", "settings": {}}, {"tag": "direct", "protocol": "freedom", "settings": {}}]
+with open(XRC, "w") as f:
+    json.dump({"outbounds": XR_OUT, "routing": {"rules": [{"outboundTag": "direct", "domain": ["geosite:category-ru"]}]}}, f)
+d = eg_status()
+chk("egress status: выключено, основной адрес и второй — свободен, внутренние интерфейсы не предлагаются",
+    d.get("enabled") is False and d.get("main") == B1
+    and [(x["addr"], x["role"]) for x in d.get("addrs", [])] == [(B1, "main"), (B2, "free")], d)
+rc, out, _ = rbash("_api_readonly egress status && _api_readonly egress probe && echo RO; _api_readonly egress on || echo RW")
+chk("egress status и probe — чтение без очереди api, on — нет", out.split() == ["RO", "RW"], out)
+eg_put("ss", f'LISTEN 0 128 {B2}:8443 0.0.0.0:* users:(("nginx",pid=7,fd=5))\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=8,fd=3))\n')
+r = api("egress", "on", B2, env=EGENV)
+chk("на втором адресе работает служба — отказ с причиной busy, ничего не включено",
+    r.get("ok") is False and (r.get("data") or {}).get("why") == "busy" and "порт 8443 (nginx)" in (r.get("error") or "")
+    and eg_status().get("enabled") is False and eg_ipt("nat") == [], r)
+eg_put("ss")
+eg_put("net", f"{B1} {B1}\n")
+r = api("egress", "on", B2, env=EGENV)
+chk("с адреса не выйти ни обычным маршрутом, ни через шлюзы его сети — отказ nopath, следов пробы нет",
+    r.get("ok") is False and (r.get("data") or {}).get("why") == "nopath" and "198.51.100.1" in (r.get("log") or "")
+    and rt_rules() == [] and eg_ipt("nat") == [], [r, rt_rules()])
+eg_put("net", f"{B1} {B1}\n{B2} {B1}\n")
+r = api("egress", "on", B2, env=EGENV)
+chk("снаружи оба адреса видны одинаково — отказ: скрыть сервер он не поможет",
+    r.get("ok") is False and "тот же адрес" in (r.get("error") or ""), r)
+eg_put("net", f"{B1} {B1}\n{B2} {B2}\n")
+reset_calls()
+rc, out, _ = bash(EGPRE + f'XRAY_CONF="{XRC}"; _xray_enabled() {{ return 1; }}; egress_enable {B2}; echo "rc=$?"')
+NAT = [f"POSTROUTING -s {n} -o eth0 -m comment --comment awg2-egress -j SNAT --to-source {B2}" for n in EGNETS]
+units = os.listdir(os.path.join(ROOT, "units"))
+chk("egress on: SNAT клиентов на второй адрес, охрана соединений и закрытый вход — в mangle",
+    "rc=0" in out and set(NAT) <= set(eg_ipt("nat")) and any(f"! --ctrepldst {B2}" in x for x in eg_ipt("mangle"))
+    and any(x.startswith(f"PREROUTING -d {B2} ! -i lo") for x in eg_ipt("mangle")), [out, eg_ipt("nat"), eg_ipt("mangle")])
+svc = open(os.path.join(ROOT, "units", "awg2-egress.service")).read() if "awg2-egress.service" in units else ""
+chk("egress: служба при загрузке — раньше awg0, после сети и iptables-persistent; таймер раз в минуту включён",
+    {"awg2-egress.service", "awg2-egress-heal.service", "awg2-egress-heal.timer"} <= set(units)
+    and "Before=awg-quick@awg0.service" in svc and "netfilter-persistent.service" in svc
+    and "systemctl enable --now awg2-egress-heal.timer" in calls(), [units, svc])
+via = {o["tag"]: o.get("sendThrough") for o in json.load(open(XRC))["outbounds"]}
+chk("прямой выход Xray — тоже со второго адреса, туннельный не тронут", via == {"proxy": None, "direct": B2}, via)
+d, s = eg_status(), (api("status", env=EGENV).get("data") or {}).get("egress")
+chk("egress status и сводка для бота: включено, правила на месте, вход закрыт, не пропал",
+    d.get("enabled") and d.get("active") and d.get("addr") == B2 and d.get("seen") == B2 and d.get("closed") is True
+    and not d.get("lost") and s == {"on": True, "addr": B2, "lost": None}, [d, s])
+eg_put("addrs", f"{B2}/24 eth0\n{B1}/24 eth0\n")
+rc, out, _ = bash(EGPRE + "ip_is_private() { return 1; }; public_ip")
+chk("после перезагрузки второй адрес стал первым — Endpoint клиентов по-прежнему на основной", out.strip() == B1, out)
+r = api("egress", "probe", env=EGENV)
+eg_put("net", f"{B1} {B1}\n")
+r2 = api("egress", "probe", env=EGENV)
+eg_put("net", "")
+r3 = api("egress", "probe", env=EGENV)
+eg_put("net", f"{B1} {B1}\n{B2} {B2}\n")
+chk("egress probe: отвечает — ok, молчит только второй — dead, нет интернета совсем — unknown",
+    [(x.get("data") or {}).get("state") for x in (r, r2, r3)] == ["ok", "dead", "unknown"], [r, r2, r3])
+eg_put("addrs", f"{B1}/24 eth0\n")
+rc, out, _ = bash(EGPRE + 'bash "$EGRESS_SCRIPT" heal; echo "rc=$?"')
+d, s = eg_status(), (api("status", env=EGENV).get("data") or {}).get("egress") or {}
+chk("адрес пропал: клиентам отказ и для обычного трафика, и для «РФ напрямую», SNAT остался, время — для бота",
+    "rc=0" in out and [(x["prio"], x["from"]) for x in rt_rules() if x.get("action") == "prohibit"]
+    == [(p, n) for p in (89, 299) for n in EGNETS]
+    and set(NAT) <= set(eg_ipt("nat")) and d.get("lost", 0) > 0 and s.get("lost", 0) > 0, [out, rt_rules(), d, s])
+rc, out, _ = bash(EGPRE + "_repair_egress")
+chk("«Проверить и починить» говорит, что адреса нет и клиенты стоят", "клиенты остановлены" in out, out)
+eg_put("addrs", f"{B1}/24 eth0\n{B2}/24 eth0\n")
+rc, out, _ = bash(EGPRE + 'bash "$EGRESS_SCRIPT" heal; echo "rc=$?"')
+chk("адрес вернулся — отказ снят, отметки нет", "rc=0" in out and rt_rules() == [] and not eg_status().get("lost"), [out, rt_rules()])
+eg_put("ipt.json")
+rc, out, _ = bash(EGPRE + "_repair_egress")
+chk("правила стёрты — ремонт возвращает", "возвращены" in out and set(NAT) <= set(eg_ipt("nat")), [out, eg_ipt("nat")])
+r = api("egress", "close", "off", env=EGENV)
+o = [x for x in eg_ipt("mangle") if x.startswith("PREROUTING")]
+r2 = api("egress", "close", "on", env=EGENV)
+chk("вход на второй адрес открывается и закрывается отдельно",
+    r.get("ok") and o == [] and r2.get("ok") and len([x for x in eg_ipt("mangle") if x.startswith("PREROUTING")]) == 1, [r, o, r2])
+eg_put("addrs", f"{B1}/24 eth0\n{B2}/24 eth0\n203.0.113.30/24 eth0\n")
+eg_put("net", f"{B1} {B1}\n{B2} {B2}\n203.0.113.30 203.0.113.30\n")
+eg_put("ipt-broken", "")
+r = api("egress", "on", "203.0.113.30", env=EGENV)
+eg_put("ipt-broken")
+chk("смена адреса не удалась — прежний остался", r.get("ok") is False and eg_status().get("addr") == B2 and eg_status().get("active"),
+    [r, eg_status()])
+heal = os.path.join(ROOT, "var/lib/awg2/egress/heal")
+os.utime(heal, (time.time() - 3600,) * 2)
+reset_calls()
+bash(EGPRE + "egress_watchdog")
+chk("сторож: таймер молчал час — перезапуск", "systemctl start --no-block awg2-egress-heal.service" in calls(), calls())
+rc, out, _ = bash(EGPRE + f'XRAY_CONF="{XRC}"; _xray_enabled() {{ return 1; }}; egress_disable; echo "rc=$?"')
+via = {o["tag"]: o.get("sendThrough") for o in json.load(open(XRC))["outbounds"]}
+chk("egress off: правил нет, прямой выход Xray — как был", "rc=0" in out and eg_ipt("nat") + eg_ipt("mangle") == []
+    and via == {"proxy": None, "direct": None} and eg_status().get("enabled") is False, [out, eg_ipt("nat"), via])
+rc, out, _ = bash(EGPRE + 'egress_remove; ls "$EGRESS_DIR" "$EGRESS_SCRIPT" 2>&1')
+chk("egress: удаление — каталог и скрипт убраны", out.count("No such file") == 2, out)
+rt_reset()
 links()
 
 # ══ часть: разное

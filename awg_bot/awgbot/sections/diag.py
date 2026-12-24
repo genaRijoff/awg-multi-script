@@ -22,6 +22,7 @@ LOGS = [
     ("dns", "dnscrypt-proxy"), ("dns-health", "DNS health-check"), ("wgobf", "WG + обфускатор"),
     ("bot", "Telegram-бот"), ("web", "Веб-панель"), ("antiscan", "Антисканер"),
     ("vkblock", "VK и Max мимо VPN"), ("rublock", "РФ мимо VPN"), ("rudirect", "РФ напрямую"), ("tunfail", "Если туннель упал"),
+    ("egress", "Адрес выхода"),
 ]
 # Журнал входов веб-панели (адреса, введённые логины) — как и сам раздел «Веб-панель»
 OWNER_LOGS = {"web"}

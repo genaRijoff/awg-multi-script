@@ -386,6 +386,9 @@ with open(LINKS, "w") as f:
     f.write("wgobf0\n")            # wgobf0 «поднят»
 sh("_wgobf_write_service_files")
 sh('wgobf_add_client a1 >/dev/null; wgobf_add_client a2 >/dev/null')
+rc, out, _ = sh('egress_on() { return 0; }; ' + V6ROUTE + 'wgobf_ipv6 on 2>&1; echo "rc=$?"')
+chk("IPv6 в туннеле при включённом «Адресе выхода» — отказ: сайты видели бы IPv6 сервера",
+    "Адрес выхода" in out and "rc=1" in out, out)
 rc, out, _ = sh('rublock_on() { return 0; }; ' + V6ROUTE + 'wgobf_ipv6 on 2>&1; echo "rc=$?"')
 chk("IPv6 при «РФ мимо VPN» — отказ (список России только IPv4)", "rc=1" in out and "РФ мимо VPN" in out
     and "IPV6" not in state(), out)

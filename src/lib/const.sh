@@ -343,6 +343,22 @@ RUBLOCK_SET="awg2-rublock" RUBLOCK_TAG="awg2-rublock"
 RUBLOCK_MARK="0x52420000/0xffff0000" RUBLOCK_PRIO=85
 RUBLOCK_UNIT="awg2-rublock.service" RUBLOCK_TIMER="awg2-rublock-update.timer"
 
+# ── Адрес выхода (клиенты выходят в интернет со второго адреса сервера) ──
+EGRESS_DIR="$STATE_DIR/egress"               # настройка и состояние
+EGRESS_CONF="$EGRESS_DIR/egress.conf"        # ON, ADDR, MAIN, GW, DEV, UPLINK, SEEN, CLOSE, LOST, VIA
+EGRESS_SCRIPT="/usr/local/bin/awg2-egress"
+EGRESS_LOG="/var/log/awg2-egress.log"
+EGRESS_TAG="awg2-egress"
+EGRESS_UNIT="awg2-egress.service" EGRESS_TIMER="awg2-egress-heal.timer"
+# Второй адрес со своим шлюзом — отдельная таблица. Правила: 89 — «РФ напрямую»
+# (раньше его 90) туда же; 297-299 — после туннелей (100-249): соседние сети
+# сервера по main, сам адрес и клиенты — в таблицу. 296 и 204 — проба шлюза
+EGRESS_TABLE=203 EGRESS_TMP_TABLE=204
+EGRESS_PRIO_RU=89 EGRESS_PRIO_TMP=296 EGRESS_PRIO_LAN=297 EGRESS_PRIO_SELF=298 EGRESS_PRIO=299
+EGRESS_CT="/proc/net/nf_conntrack"
+# Кто скажет, с каким адресом нас видно
+EGRESS_SVC="https://api.ipify.org https://ifconfig.me/ip https://ipinfo.io/ip"
+
 # ── Почта: исходящий SMTP (порт 25) клиентов закрыт ──
 # Правила, сохранённые «netfilter-persistent save» (iptables-persistent)
 FW_SAVED_DIR="/etc/iptables"

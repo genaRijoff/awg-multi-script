@@ -1062,6 +1062,52 @@ const noGl = () => {
     } finally { await page.unroute(/\/api\/call$/); }
   });
 
+  await step("Адрес выхода: адрес занят — вопрос и повтор с открытым входом; включён — статус; «Выключить» — с вопросом", async () => {
+    const base = { enabled: false, active: false, main: "203.0.113.10", addr: "",
+      addrs: [{ addr: "203.0.113.10", dev: "eth0", role: "main" }, { addr: "198.51.100.20", dev: "eth0", role: "free" }] };
+    let st = base;
+    const calls = [];
+    await page.route(/\/api\/call$/, (route) => {
+      const b = JSON.parse(route.request().postData() || "{}");
+      const reply = (ok, data, error) => route.fulfill({ contentType: "application/json",
+        body: JSON.stringify({ ok, rc: ok ? 0 : 1, log: "", error: error || "", data }) });
+      if (!b.args || b.args[0] !== "egress") return route.continue();
+      calls.push(b.args.join(" "));
+      if (b.args[1] === "on" && !b.args.includes("open")) return reply(false, { why: "busy" }, "Адресом уже пользуются: порт 8443");
+      if (b.args[1] === "on") {
+        st = { enabled: true, active: true, main: "203.0.113.10", addr: "198.51.100.20", seen: "198.51.100.20", gw: b.args[3],
+          closed: false, lost: null, addrs: [base.addrs[0], { addr: "198.51.100.20", dev: "eth0", role: "exit" }] };
+        return reply(true, null);
+      }
+      if (b.args[1] === "close") { st = Object.assign({}, st, { closed: b.args[2] === "on" }); return reply(true, null); }
+      if (b.args[1] === "off") { st = base; return reply(true, null); }
+      return reply(true, st);
+    });
+    try {
+      await nav("/server", "text=Адрес выхода");
+      await page.click("text=Адрес выхода");
+      await page.waitForSelector("[data-name=egress-status] >> text=○ выключено");
+      await page.waitForSelector("[data-name=egress-status] >> text=203.0.113.10");
+      await page.fill("input[aria-label='Шлюз второго адреса']", "198.51.100.1");
+      const before = (await page.evaluate(() => window.__log)).length;
+      await page.click("[data-name=egress-addrs] >> text=198.51.100.20");
+      await page.waitForSelector("[data-name=egress-status] >> text=● включено");
+      const asked = (await page.evaluate(() => window.__log)).slice(before).filter((l) => l.startsWith("confirm:"));
+      if (asked.length !== 2 || !/закроется/.test(asked[0]) || !/порт 8443/.test(asked[1])) throw new Error("вопросы: " + JSON.stringify(asked));
+      const on = calls.filter((c) => c.startsWith("egress on"));
+      if (on.join("|") !== "egress on 198.51.100.20 198.51.100.1|egress on 198.51.100.20 198.51.100.1 open") throw new Error("вызовы: " + JSON.stringify(on));
+      await page.waitForSelector("[data-name=egress-status] >> text=открыт");
+      await page.click("button:has-text('Закрыть вход')");
+      await page.waitForSelector("[data-name=egress-status] >> text=закрыт");
+      st = Object.assign({}, st, { lost: 1790000000 });
+      await nav("/server/egress", "[data-name=egress-status] >> text=адреса нет на сервере");
+      await page.waitForSelector("[data-name=egress-status] >> text=Клиенты остановлены");
+      await page.click("button:has-text('Выключить')");
+      await toastSeen("Адрес выхода выключен");
+      await page.waitForSelector("[data-name=egress-status] >> text=○ выключено");
+    } finally { await page.unroute(/\/api\/call$/); }
+  });
+
   await step("подписка Xray: адрес — задачей через stdin, не аргументом; http — с вопросом; состояние и кнопки", async () => {
     let st = { set: false, site: "", insecure: false, title: "", count: 0, skipped: 0, updated: 0, checked: 0, error: "",
       every: 6, next: 0, up: 0, down: 0, total: 0, expire: 0, app: "auto", got: "", app_label: "Авто", hwid: false, headers: [] };
@@ -2693,7 +2739,7 @@ const noGl = () => {
     await nav("/bot", "text=Уведомления");
     await page.click("text=Уведомления");
     await page.waitForSelector("h1:has-text('Уведомления')");
-    if (await page.locator(".switch.on").count() !== 12) throw new Error("ждали 11 включённых уведомлений и чистку чата");
+    if (await page.locator(".switch.on").count() !== 13) throw new Error("ждали 12 включённых уведомлений и чистку чата");
     await page.waitForSelector(".card.item:has-text('🧹 Чистка чата') >> text=старше 25 часов");
     await page.waitForSelector(".card.item:has-text('Xray: через выход трафик не идёт и снова работает')");
     await page.waitForSelector(".card.item:has-text('Exit-нода не отвечает и снова работает')");
@@ -2701,13 +2747,13 @@ const noGl = () => {
     await page.waitForSelector(".card.item:has-text('Пятница: поддержать проект') >> text=только владельцу");
     await page.waitForSelector(".card.item:has-text('1 января в 00:01: поздравление с Новым годом') >> text=по их времени");
     await page.click(".card.item >> text=Диск заполнен");
-    await page.waitForFunction(() => document.querySelectorAll(".switch.on").length === 11);
+    await page.waitForFunction(() => document.querySelectorAll(".switch.on").length === 12);
     await page.click(".card.item >> text=Чистка чата");
-    await page.waitForFunction(() => document.querySelectorAll(".switch.on").length === 10);
+    await page.waitForFunction(() => document.querySelectorAll(".switch.on").length === 11);
     await nav("/bot/alerts", ".switch");
-    if (await page.locator(".switch.on").count() !== 10) throw new Error("выключенное уведомление и чистка не сохранились");
+    if (await page.locator(".switch.on").count() !== 11) throw new Error("выключенное уведомление и чистка не сохранились");
     await page.click(".card.item >> text=Чистка чата");
-    await page.waitForFunction(() => document.querySelectorAll(".switch.on").length === 11);
+    await page.waitForFunction(() => document.querySelectorAll(".switch.on").length === 12);
     await shot("52a-alerts");
   });
   await step("меню бота в чат", async () => {

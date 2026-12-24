@@ -185,7 +185,7 @@ do_diag_menu() {
 # Ничего не меняет — только читает.
 DIAG_FWD="/proc/sys/net/ipv4/ip_forward"
 diag_route() {  # клиент адрес
-  local name="${1:-}" addr="${2:-}" row cip orig host ips=() ip kind dev note out mark tun xo
+  local name="${1:-}" addr="${2:-}" row cip orig host ips=() ip kind dev note out mark tun xo eg lost
   server_exists || { err "Сервер не создан"; return 1; }
   row=$(clients_tsv | awk -F'\t' -v n="$name" '$1 == (n "") {print; exit}')
   [[ -n "$row" ]] || { err "Клиента $name нет"; return 1; }
@@ -203,6 +203,9 @@ diag_route() {  # клиент адрес
     err "Нужен IPv4, домен или ссылка: $addr"; return 1
   fi
   tun=$(tunnel_conflict none)
+  # Адрес выхода: с какого адреса сервера клиента увидят, если он идёт напрямую
+  eg=$(egress_addr); lost=0
+  if egress_lost; then lost=1; fi
   for ip in "${ips[@]}"; do
     kind="" dev="" note="" mark=""
     if [[ -n "$orig" ]]; then
@@ -218,6 +221,8 @@ diag_route() {  # клиент адрес
       elif ! out=$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" ${mark:+mark "$mark"} 2>&1); then
         if [[ "$(cat "$DIAG_FWD" 2>/dev/null)" == 0 ]]; then
           kind=none note="пересылка пакетов на сервере выключена (ip_forward) — «Сервер → Починить»"
+        elif (( lost )) && [[ "$out" == *"ermission denied"* || "$out" == *rohibit* ]]; then
+          kind=held note="адреса выхода $eg на сервере нет — клиент остановлен, основной адрес не показан («Сервер → Адрес выхода»)"
         elif [[ "$out" == *nreachable* || "$out" == *"No route"* ]] && tunfail_any_block; then
           kind=held note="туннель лежит, режим «блокировать» — клиент ждёт его без интернета"
         elif [[ "$out" == *nreachable* || "$out" == *"No route"* ]]; then
@@ -247,7 +252,8 @@ diag_route() {  # клиент адрес
               kind=rudirect note="напрямую с сервера — Telegram («Telegram напрямую»)"
             elif [[ -n "$mark" ]]; then kind=rudirect note="напрямую с сервера — сеть России («РФ напрямую»)"
             elif [[ -n "$tun" ]]; then kind=direct note="напрямую с сервера — клиент не в туннеле ($tun)"
-            else kind=direct note="напрямую с сервера — туннели выключены"; fi ;;
+            else kind=direct note="напрямую с сервера — туннели выключены"; fi
+            [[ -n "$eg" && "$kind" == *direct ]] && note+="; наружу — с адреса выхода $eg" ;;
         esac
       fi
     fi

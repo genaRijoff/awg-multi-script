@@ -147,7 +147,7 @@ _ua_prefetch() {  # → _UA_MEMO по службам awg2 (один systemctl)
   units=("$BOT_UNIT" "$WEB_UNIT" "$XRAY_UNIT" "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$T2S_UNIT" "$EXITS_UNIT"
          "$EXITS_HEALTH_UNIT" "$EXITS_HEALTH_TIMER" "$DNS_UNIT" "$DNS_SOCKET" "$WGOBF_UNIT" awg-warp-healthcheck.timer
          awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$VKBLOCK_UNIT" "$RUBLOCK_UNIT" "$SMTPBLOCK_UNIT"
-         "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
+         "$RUDIRECT_UNIT" "$TUNFAIL_UNIT" "$EGRESS_UNIT")
   mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
   (( ${#states[@]} == ${#units[@]} )) || return 0
   for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done

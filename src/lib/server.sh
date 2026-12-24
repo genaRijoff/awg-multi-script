@@ -350,6 +350,7 @@ server_write() {
 # Поднять созданный сервер, открыть порт, включить автозапуск.
 server_start_new() {
   awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
+  egress_refresh
   awg_up_diag || return 1
   ufw_open "$S_PORT/udp" AmneziaWG
   ufw_forward_accept
@@ -806,6 +807,7 @@ do_repair() {
     if iptables -t nat -C POSTROUTING -s "$net" -o "$dev" -j MASQUERADE 2>/dev/null; then ok "NAT на $dev"
     else _issue "Нет NAT для $net на $dev"; ipt_add -t nat POSTROUTING -s "$net" -o "$dev" -j MASQUERADE && _fixed "NAT добавлен"; fi
   fi
+  _repair_egress
   perm=$(stat -c %a "$SERVER_CONF")
   [[ "$perm" == 600 ]] || { _issue "Права $SERVER_CONF = $perm"; chmod 600 "$SERVER_CONF" && _fixed "Права 600"; }
   perm=$(stat -c %a "$AWG_DIR")

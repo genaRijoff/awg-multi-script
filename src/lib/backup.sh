@@ -597,6 +597,7 @@ _backup_restore_run() {  # распакованный бэкап, провере
   # Бэкап с другого VPS: NAT — на аплинк этого сервера
   conf_uplink_sync force || true
   conf_meta_sync || true
+  egress_refresh
   client_files_sync_suffix
   # awg0 — сразу, до туннелей: не поднялся — прежний сервер возвращается, и
   # остальное не тронуто. На чистом сервере возвращать нечего — ставим всё

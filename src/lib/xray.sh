@@ -270,7 +270,7 @@ xray_del_tag() {  # тег
 # Режим входа Xray: native — свой inbound tun, tun2socks — через SOCKS.
 xray_mode() { if xray_tun_supported; then echo native; else echo tun2socks; fi; }
 
-_xray_prepare() { py xray-prepare "$XRAY_CONF" "$(xray_mode)" "$XRAY_PEERS"; }
+_xray_prepare() { py xray-prepare "$XRAY_CONF" "${1:-$(xray_mode)}" "$XRAY_PEERS" && egress_xray_sync; }
 
 # Настройку поменяли — туннель перезапускается с ней. Не поднялся — она всё
 # равно сохранена, но это не «готово»: бот, панель и CLI покажут ошибку
@@ -526,7 +526,7 @@ xray_ru_set() {
     [[ -f "$XRAY_ASSET_DIR/geoip_RU.dat" && -f "$XRAY_ASSET_DIR/geosite_RU.dat" ]] || xray_ru_update || return 1
     mktmp bak || return 1
     cp -a "$XRAY_CONF" "$bak"
-    py xray-ru "$XRAY_CONF" on || return 1
+    py xray-ru "$XRAY_CONF" on && egress_xray_sync || return 1
     if ! why=$(xray_test); then
       cp -a "$bak" "$XRAY_CONF"
       err "Xray отверг правила — конфиг возвращён: $why"
@@ -1560,7 +1560,7 @@ _xray_up_run() {
     t2s_install_bin || { XRAY_WHY="не скачался tun2socks"; return 1; }
   fi
   peers_sync "$XRAY_PEERS"; peers_seed "$XRAY_PEERS"
-  py xray-prepare "$XRAY_CONF" "$mode" "$XRAY_PEERS" || { XRAY_WHY="конфиг не собрался"; err "Не удалось подготовить конфиг"; return 1; }
+  _xray_prepare "$mode" || { XRAY_WHY="конфиг не собрался"; err "Не удалось подготовить конфиг"; return 1; }
   # Прежние версии запускали Xray временными юнитами с теми же именами
   systemctl stop "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
   systemctl reset-failed "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true

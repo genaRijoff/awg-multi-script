@@ -1526,6 +1526,10 @@ wgobf_ipv6_why() {
     echo "Включено «РФ мимо VPN» — оно работает только для IPv4, по IPv6 клиенты ходили бы в сети России через сервер. Сначала выключи его"
     return 1
   fi
+  if egress_on 2>/dev/null; then
+    echo "Включён «Адрес выхода» — он работает только для IPv4: сайты видели бы IPv6 сервера. Сначала выключи его"
+    return 1
+  fi
   [[ -n "$(ip -6 route show default 2>/dev/null)" ]] || { echo "У сервера нет IPv6 — нет маршрута IPv6 по умолчанию"; return 1; }
   command -v ip6tables &>/dev/null && ip6tables -t nat -S POSTROUTING &>/dev/null \
     || { echo "Нет ip6tables с таблицей nat — NAT для IPv6 не поставить"; return 1; }
@@ -1675,6 +1679,7 @@ MTU = $WGOBF_MTU
 PostUp = $WGOBF_FW up
 PostDown = $WGOBF_FW down
 EOF
+  egress_refresh
   if ! wgobf_restart; then
     err "Запуск не удался — откатываю установку"
     _wgobf_teardown keep
@@ -1831,6 +1836,7 @@ wgobf_restore() {
   for port in $(wgobf_ports); do
     udp_listening "$port" && warn "UDP $port сейчас занят — обфускатор может не подняться"
   done
+  egress_refresh
   wgobf_restart || { err "WG + обфускатор восстановлен, но не запустился"; return 1; }
   _wgobf_ufw_open_all
   ufw_forward_accept

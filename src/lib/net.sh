@@ -62,6 +62,17 @@ uplink_iface() {
   return 1
 }
 
+# Адрес сервера на аплинке — первый. С «Адресом выхода» (egress.sh) — тот, что
+# был основным при его включении: после перезагрузки порядок адресов бывает
+# другим, а у клиентов в Endpoint и у панели должен остаться адрес входа.
+uplink_addr() {  # устройство
+  local out="" main=""
+  if egress_on; then out=$(_egress_get ADDR); main=$(_egress_get MAIN); fi
+  ip -4 -o addr show dev "$1" scope global 2>/dev/null | awk -v out="$out" -v main="$main" '
+    {split($4, a, "/"); if (a[1] == main) m = main; if (!f) f = a[1]; if (!r && a[1] != out) r = a[1]}
+    END {if (NR) print (m ? m : r ? r : f)}'
+}
+
 # Публичный IPv4 сервера. Сначала адрес самого аплинка; если он приватный
 # (сервер за NAT) — спрашиваем внешний сервис, прибив curl к аплинку: при
 # поднятом туннеле иначе вернётся адрес туннеля.
@@ -69,7 +80,7 @@ public_ip() {
   local dev ip svc
   dev=$(uplink_iface || true)
   if [[ -n "$dev" ]]; then
-    ip=$(ip -4 -o addr show dev "$dev" scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}')
+    ip=$(uplink_addr "$dev")
     valid_ip "$ip" && ! ip_is_private "$ip" && { echo "$ip"; return 0; }
   fi
   for svc in https://api.ipify.org https://ifconfig.me/ip https://ipinfo.io/ip; do

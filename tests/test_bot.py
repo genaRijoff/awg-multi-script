@@ -1252,6 +1252,44 @@ async def run():
     chk("уведомление «Exit-ноды» выключено — молчит, но состояние помнит",
         not ex_said(mark) and st7.get("exits_dead") == {}, [ex_said(mark), st7])
     al.set_enabled("exits", True)
+    # Адрес выхода: пропал с сервера — клиенты остановлены; на месте, а не выйти — три проверки
+    egs = {"on": True, "addr": "198.51.100.20", "lost": None, "state": "ok"}
+
+    async def eg_data(*args, **kw):
+        if args[:1] == ("status",):
+            return {"host": "vm1", "server": {"exists": False, "up": False}, "tunnels": {},
+                    **({"egress": {k: egs[k] for k in ("on", "addr", "lost")}} if egs["on"] else {})}
+        if args[:2] == ("egress", "probe"):
+            return {"state": egs["state"], "addr": egs["addr"]}
+        return await real_data(*args, **kw)
+    al.api.data = eg_data
+
+    async def eg_ticks(st, n=1):
+        mark = len(SESSION.sent)
+        for _ in range(n):
+            await al.tick(BOT, st)
+        return [m for n_, m in SESSION.sent[mark:] if n_ == "SendMessage" and "адрес" in (m.text or "") and "выход" in m.text]
+    ste = {"boot": "boot-B"}
+    chk("адрес выхода отвечает — тихо", not await eg_ticks(ste, 2) and "egress_down" not in ste, ste)
+    egs.update(lost=int(time.time()) - 600)
+    first, second = await eg_ticks(ste), await eg_ticks(ste)
+    chk("адрес пропал: со второй проверки 🔴 — клиенты остановлены, основной не показан; кнопка раздела",
+        not first and len(second) == 1 and "🔴" in second[0].text and "198.51.100.20 на сервере нет" in second[0].text
+        and "остановлены" in second[0].text and second[0].reply_markup.inline_keyboard[0][0].callback_data == "egr",
+        [[m.text for m in first + second], ste])
+    chk("пока адреса нет — молчит", not await eg_ticks(ste, 2), ste)
+    egs.update(lost=None, state="unknown")
+    chk("у сервера нет интернета — неизвестно: ни сбоя, ни «снова работает»", not await eg_ticks(ste, 2) and ste.get("egress_sent"), ste)
+    egs.update(state="ok")
+    back = await eg_ticks(ste)
+    chk("адрес вернулся — 🟢 с простоем с момента пропажи", len(back) == 1 and "снова работает" in back[0].text
+        and "10м" in back[0].text and "egress_sent" not in ste, [[m.text for m in back], ste])
+    egs.update(state="dead")
+    two, third = await eg_ticks(ste, 2), await eg_ticks(ste)
+    chk("адрес на месте, а не выйти — с третьей проверки 🟠", not two and len(third) == 1 and "🟠" in third[0].text
+        and "не выйти в интернет" in third[0].text, [[m.text for m in two + third], ste])
+    egs.update(on=False)
+    chk("выключили руками — без ложного «снова работает»", not await eg_ticks(ste) and "egress_sent" not in ste, ste)
     # Xray: включён, а через выход трафик не идёт (ссылка устарела) — 🟠 с «Диагностикой»
     xs = {"fail": "notraffic", "xray": "up", "block": False, "probe": {"up": True, "ok": True, "why": ""}}
     xprobes = []
@@ -3150,6 +3188,74 @@ async def run():
     text, buttons = screen(await press("smtp:offok"))
     chk("открыт снова", (("smtpblock", "off"), 60) in rb_calls and "⚪️ Открыт" in text, [rb_calls[-3:], text])
     no_hourglass("РФ мимо VPN и почта")
+    botapi.call = real_call_
+
+    print("Адрес выхода")
+    text, buttons = screen(await press("srv"))
+    chk("в «Сервере» — кнопка «📤 Адрес выхода»", ("📤 Адрес выхода", "egr") in buttons, buttons)
+    EGST = {"enabled": False, "active": False, "main": "203.0.113.10", "addr": "", "seen": "", "gw": "", "lost": None,
+            "closed": None, "addrs": [{"addr": "203.0.113.10", "dev": "eth0", "role": "main"}]}
+    eg_calls, eg_why = [], []
+
+    async def eg_call(*args, **kw):
+        if args[:1] != ("egress",):
+            return await real_call_(*args, **kw)
+        eg_calls.append((args, kw.get("timeout")))
+        if args[1] == "status":
+            return botapi.Result(True, data=json.loads(json.dumps(EGST)))
+        if args[1] == "on":
+            if eg_why:
+                why, err = eg_why.pop(0)
+                return botapi.Result(False, rc=1, data={"why": why, "addr": ""}, error=err)
+            EGST.update(enabled=True, active=True, addr=args[2], seen=args[2], gw="" if args[3] == "auto" else args[3],
+                        closed="open" not in args)
+        if args[1] == "close":
+            EGST["closed"] = args[2] == "on"
+        if args[1] == "off":
+            EGST.update(enabled=False, active=False, addr="")
+        return botapi.Result(True)
+    botapi.call = eg_call
+    text, buttons = screen(await press("egr"))
+    chk("второго адреса нет — сказано, где его взять; кнопок включения нет",
+        "Второго адреса на сервере нет" in text and "203.0.113.10" in text and not any("Выходить" in t for t, _ in buttons)
+        and ("📜 Журнал", "diag:log:egress|egr") in buttons and ("◀️ Назад", "srv") in buttons, [text, buttons])
+    EGST["addrs"] += [{"addr": a, "dev": "eth0", "role": "free"} for a in ("198.51.100.20", "198.51.100.30")]
+    text, buttons = screen(await press("egr"))
+    chk("свободные адреса — кнопками", ("📤 Выходить с 198.51.100.20", "egr:go:198.51.100.20") in buttons, buttons)
+    text, buttons = screen(await press("egr:go:198.51.100.20"))
+    chk("включение — с подтверждением: соединения оборвутся, вход закроется",
+        ("✅ Включить", "egr:ok:198.51.100.20") in buttons and "оборвутся" in text and "Вход на этот адрес закроется" in text
+        and not any(c[0][1] == "on" for c in eg_calls), [text, buttons])
+    eg_why += [("busy", "Адресом уже пользуются для входа: <порт 8443>")]
+    text, buttons = screen(await press("egr:ok:198.51.100.20"))
+    chk("адресом пользуются — причина (экранирована) и «Включить с входом»",
+        (("egress", "on", "198.51.100.20", "auto"), 240) in eg_calls and "&lt;порт 8443&gt;" in text
+        and ("🔓 Включить с входом", "egr:oko:198.51.100.20") in buttons, [text, buttons])
+    eg_why += [("nopath", "С адреса 198.51.100.20 в интернет не выйти")]
+    text, buttons = screen(await press("egr:oko:198.51.100.20"))
+    chk("с адреса не выйти — просит его шлюз", "Шлюз адреса" in text and "не выйти" in text and ("✖️ Отмена", "egr") in buttons, text)
+    text, buttons = screen(await say("не адрес"))
+    chk("шлюз — только IPv4: спрашивает снова", "Нужен IPv4-адрес шлюза" in text, text)
+    text, buttons = screen(await say("198.51.100.1"))
+    chk("шлюз введён — включение с ним, вход остаётся открытым, как выбрано до этого",
+        eg_calls[-2][0] == ("egress", "on", "198.51.100.20", "198.51.100.1", "open") and "🟢 Выход: " in text
+        and "шлюз 198.51.100.1" in text and "🔓 Вход на него открыт" in text and ("🔒 Закрыть вход", "egr:close") in buttons,
+        [eg_calls[-3:], text, buttons])
+    text, buttons = screen(await press("egr:close"))
+    chk("закрыть вход — сразу", (("egress", "close", "on"), 60) in eg_calls and "🔒 Вход на него закрыт" in text, text)
+    await press("egr:open")
+    chk("открыть вход — с подтверждением", not any(c[0] == ("egress", "close", "off") for c in eg_calls), eg_calls[-3:])
+    await press("egr:openok")
+    chk("вход открыт", (("egress", "close", "off"), 60) in eg_calls, eg_calls[-3:])
+    EGST.update(lost=1791500000, active=True)
+    text, buttons = screen(await press("egr"))
+    chk("адрес пропал — 🔴, клиенты остановлены, другой адрес — кнопкой", "🔴 Адреса" in text and "клиенты остановлены" in text
+        and ("📤 Выходить с 198.51.100.30", "egr:go:198.51.100.30") in buttons, [text, buttons])
+    text, buttons = screen(await press("egr:off"))
+    chk("выключение — с подтверждением: сайты увидят основной", ("⏹ Выключить", "egr:offok") in buttons and "увидят" in text, text)
+    text, buttons = screen(await press("egr:offok"))
+    chk("выключено", (("egress", "off"), 60) in eg_calls and "⚪️ Выключено" in text, text)
+    no_hourglass("Адрес выхода")
     botapi.call = real_call_
 
     print("Пароль бэкапов")

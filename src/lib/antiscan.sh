@@ -118,10 +118,11 @@ _antiscan_auto_allow() {
 # соединения в имени скобки: «sshd: root [priv]», «[net]», «[accepted]»; после
 # входа есть процесс без них («sshd: root@pts/0»). Имя не прочлось — считаем
 # вошедшим: лучше лишнее исключение, чем закрытый SSH.
-_antiscan_ssh_conns() {
+# Адреса клиентов; «local» — адреса сервера, к которым они подключены.
+_antiscan_ssh_conns() {  # [local]
   local line a pid t
   while IFS= read -r line; do
-    a=$(awk '{print $4}' <<< "$line")
+    a=$(awk -v c="$([[ "${1:-}" == local ]] && echo 3 || echo 4)" '{print $c}' <<< "$line")
     for pid in $(grep -oE 'pid=[0-9]+' <<< "$line") none; do
       t=$(tr '\0' ' ' 2>/dev/null < "${ANTISCAN_PROC:-/proc}/${pid#pid=}/cmdline") || t=""
       if [[ "$pid" == none ]]; then [[ "$line" == *pid=* ]] && break

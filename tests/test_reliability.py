@@ -68,7 +68,7 @@ print("\n── Служебные скрипты: все вызываемые �
 reset()
 names = bash("declare -F | awk '{print $3}'")[1].split()
 fns = ("expire_install _antiscan_emit _vkblock_emit _rublock_emit _rudirect_emit _exits_write_unit _warp_health_emit "
-       "_dns_emit_helpers _xray_emit_routing _cascade_persist _tunfail_units _warp_autostart_install _smtpblock_emit _web_fw_emit")
+       "_dns_emit_helpers _xray_emit_routing _cascade_persist _tunfail_units _warp_autostart_install _smtpblock_emit _web_fw_emit _egress_emit")
 bash("\n".join(f"declare -F {f} >/dev/null && {f} >/dev/null 2>&1" for f in fns.split()))
 d = os.path.join(ROOT, "scripts")
 scripts = sorted(os.listdir(d))

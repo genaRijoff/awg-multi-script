@@ -2047,8 +2047,10 @@ def cmd_xray_restore_clean(path):
     is_tag = lambda v: isinstance(v, str) and v != ""          # noqa: E731
     as_list = lambda v: v if isinstance(v, list) else []       # noqa: E731
     # masterKeyLog — запись в любой файл от root: своей такой настройки нет ни у кого.
-    # sockopt остаётся: цепочки и метки владелец мог поставить себе сам
-    outs = [_sub_strip(o, {"masterkeylog"}) for o in as_list(conf.get("outbounds"))
+    # sockopt остаётся: цепочки и метки владелец мог поставить себе сам.
+    # sendThrough — адрес того сервера: здесь его может не быть, и выход бы встал
+    outs = [{k: v for k, v in _sub_strip(o, {"masterkeylog"}).items() if k != "sendThrough"}
+            for o in as_list(conf.get("outbounds"))
             if isinstance(o, dict) and (o.get("tag") is None or is_tag(o.get("tag")))]
     tags = {o["tag"] for o in outs if is_tag(o.get("tag"))}
     if not any(is_tag(o.get("tag")) and o.get("protocol") not in SKIP_PROTO for o in outs):
@@ -3039,6 +3041,29 @@ def cmd_xray_ru(path, mode):
         ]
     routing["rules"] = rules
     jsave(path, conf)
+
+
+def cmd_xray_via(path, addr, old=""):
+    """«Адрес выхода»: прямые выходы (freedom) шлют с addr — sendThrough. Пусто —
+    убрать то, что ставили сами (old), своё значение владельца не трогаем.
+    Печатает 1, если адрес сменился у выхода, на который ведёт хоть одно правило
+    (тогда Xray перезапускают), иначе 0."""
+    conf = jload(path)
+    changed = []
+    for o in conf.get("outbounds") or []:
+        if not isinstance(o, dict) or o.get("protocol") != "freedom":
+            continue
+        was = o.get("sendThrough")
+        if addr:
+            o["sendThrough"] = addr
+        elif was is not None and was == old:
+            del o["sendThrough"]
+        if o.get("sendThrough") != was:
+            changed.append(o.get("tag"))
+    if changed:
+        jsave(path, conf)
+    used = {r.get("outboundTag") for r in (conf.get("routing") or {}).get("rules") or [] if isinstance(r, dict)}
+    print(1 if used & set(changed) else 0)
 
 
 def _xray_main_rule(rules):
@@ -4876,7 +4901,7 @@ COMMANDS = {
     "xray-balancer": cmd_xray_balancer, "xray-balancer-get": cmd_xray_balancer_get,
     "xray-observatory-get": cmd_xray_observatory_get, "xray-observatory-set": cmd_xray_observatory_set,
     "xray-main": cmd_xray_main, "xray-main-get": cmd_xray_main_get,
-    "xray-ru": cmd_xray_ru, "xray-prepare": cmd_xray_prepare,
+    "xray-ru": cmd_xray_ru, "xray-via": cmd_xray_via, "xray-prepare": cmd_xray_prepare,
     "xray-sub-parse": cmd_xray_sub_parse, "xray-sub-meta": cmd_xray_sub_meta, "xray-sub-probe": cmd_xray_sub_probe,
     "xray-sub-hash": cmd_xray_sub_hash, "xray-sub-drop": cmd_xray_sub_drop, "xray-sub-apply": cmd_xray_sub_apply,
     "xray-check-conf": cmd_xray_check_conf, "xray-check-run": cmd_xray_check_run, "xray-sub-skip": cmd_xray_sub_skip,

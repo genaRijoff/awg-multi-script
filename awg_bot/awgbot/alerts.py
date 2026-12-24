@@ -8,6 +8,8 @@
           поднялся после перезагрузки — две проверки подряд) или не отвечает
           (поднят, а Cloudflare молчит: без health-check это проверяет бот сам,
           две проверки подряд) и снова работает;
+  egress  адрес выхода клиентов пропал с сервера (клиенты остановлены — две
+          проверки подряд) или с него не выйти (три) и снова работает;
   reboot  сервер перезагрузился (сменился boot_id);
   cert    сертификат Mini App скоро истечёт — значит, продление не сработало;
   disk    диск заполнен на DISK_WARN% (повтор — только после спада ниже DISK_OK%);
@@ -86,6 +88,7 @@ KERNEL_FIX_WAIT = 3 * 3600                      # автосборка моду�
 KINDS = [("iface", "awg0 упал", "awg0 упал и поднялся"), ("warp", "WARP упал", "WARP упал или не отвечает и снова работает"),
          ("xray", "Xray не идёт", "Xray: через выход трафик не идёт и снова работает"),
          ("exits", "Exit-ноды", "Exit-нода не отвечает и снова работает: общий выход переключается сам"),
+         ("egress", "Адрес выхода", "Адрес выхода пропал или не отвечает и снова работает"),
          ("reboot", "Перезагрузка", "Сервер перезагрузился"),
          ("update", "Новая версия", "Новая версия Тулзы"), ("kernel", "Новое ядро", "Новое ядро: модуль AWG и перезагрузка"),
          ("cert", "Сертификат", "Сертификат Mini App истекает"), ("disk", f"Диск {DISK_WARN}%", f"Диск заполнен на {DISK_WARN}%"),
@@ -547,6 +550,35 @@ async def tick(bot: Bot, st: dict[str, Any]) -> bool:
     else:
         st.pop("xray_ok", None)
         _forget(st, "xray")
+
+    # Адрес выхода: пропал с сервера — клиенты остановлены, основной адрес не
+    # показан. На месте, но не выйти — хостер отключил его или сменил шлюз
+    eg = d.get("egress") or {}
+    if eg.get("on") and enabled("egress"):
+        # Адреса нет — awg2 уже знает (lost), иначе спросить: ok, dead, unknown
+        p = {"state": "lost"} if eg.get("lost") else await api.data("egress", "probe", timeout=30)
+        got = str(p.get("state") or "") if isinstance(p, dict) else ""
+        if got in ("lost", "dead"):
+            st.pop("egress_back", None)
+            st["egress_down"] = _as_int(st.get("egress_down")) + 1
+            if st["egress_down"] == 1:
+                st["egress_since"] = _as_int(eg.get("lost")) or now
+            if st["egress_down"] >= (IFACE_STRIKES if got == "lost" else XRAY_STRIKES) and not st.get("egress_sent"):
+                addr = esc(str(eg.get("addr") or ""))
+                text = (f"🔴 <b>{host}: адреса выхода {addr} на сервере нет</b> — клиенты остановлены, чтобы не показать "
+                        "основной адрес.\nВерни его в настройках сети — заработает само за минуту. Или выбери другой."
+                        if got == "lost" else
+                        f"🟠 <b>{host}: с адреса выхода {addr} не выйти в интернет</b> — клиенты без интернета, "
+                        "сам сервер работает.\nПроверь адрес и его шлюз в панели хостера.")
+                _reported(st, "egress", await notify(bot, text, ui.kb(("📤 Адрес выхода", "egr"))))
+        elif got == "ok":
+            st.pop("egress_down", None)
+            if _open(st, "egress"):
+                await _recovered(bot, st, "egress", f"{host}: адрес выхода", now)
+            else:
+                _forget(st, "egress")
+    else:                                           # выключили руками или выключено уведомление
+        _forget(st, "egress")
 
     # Новая версия: один раз на версию
     upd = d.get("update") or ""
