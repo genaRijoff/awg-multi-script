@@ -27,7 +27,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 # По убыванию длительности: долгие — первыми, короткие заполняют промежутки
 SUITES = ["panel", "toolza", "xray_sub", "regress_f2f3", "bot", "web", "wgobf", "kernel_routing", "amnezia", "cps",
-          "kernel_fix", "share_persistence", "meta_menu", "deep_robustness", "api_lock", "reliability", "net", "admins", "tunnels"]
+          "kernel_fix", "share_persistence", "meta_menu", "deep_robustness", "api_lock", "reliability", "net", "admins", "tunnels",
+          "fail2ban"]
 # Браузерные наборы ждут ответа на каждом шаге — у них обычный приоритет; остальные
 # (nice 10) берут процессор, который те не заняли: работы столько же, а таймаутов нет
 BROWSER = {"panel", "web"}
@@ -60,6 +61,7 @@ RULES = [
     ("src/lib/xray", ["xray_sub", "toolza", "tunnels", "bot"]),
     ("src/lib/wgobf", ["wgobf", "toolza", "tunnels", "bot"]),
     ("src/lib/amnezia", ["amnezia", "toolza"]),
+    ("src/lib/fail2ban", ["fail2ban"]),
     ("src/lib/module", ["kernel_fix", "toolza"]),
     ("src/lib/api.sh", SHELL + ["bot"]),
     ("src/py/", SHELL + ["bot"]),
