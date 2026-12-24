@@ -360,6 +360,13 @@ EGRESS_CT="/proc/net/nf_conntrack"
 # Кто скажет, с каким адресом нас видно
 EGRESS_SVC="https://api.ipify.org https://ifconfig.me/ip https://ipinfo.io/ip"
 
+# ── Fail2ban: защита SSH от перебора паролей ──
+F2B_JAIL="sshd"
+# Свой drop-in: имя zz-… читается последним и перекрывает defaults-debian.conf
+# и чужие bygoo-sshd.local, не меняя их файлов.
+F2B_CONF="/etc/fail2ban/jail.d/zz-awg2-sshd.local"
+F2B_DEFAULT_MAXRETRY=5 F2B_DEFAULT_FINDTIME=600 F2B_DEFAULT_BANTIME=600
+
 # ── Почта: исходящий SMTP (порт 25) клиентов закрыт ──
 # Правила, сохранённые «netfilter-persistent save» (iptables-persistent)
 FW_SAVED_DIR="/etc/iptables"

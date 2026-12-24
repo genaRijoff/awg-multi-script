@@ -181,6 +181,7 @@ WARPSCOUT_DIR="{ROOT}/etc/warpscout"; WARPSCOUT_ACCOUNT="$WARPSCOUT_DIR/warpscou
 VKBLOCK_DIR="$STATE_DIR/vkblock"; VKBLOCK_CONF="$VKBLOCK_DIR/vkblock.conf"; VKBLOCK_LOG="{ROOT}/vkblock.log"
 RUBLOCK_DIR="$STATE_DIR/rublock"; RUBLOCK_CONF="$RUBLOCK_DIR/rublock.conf"; RUBLOCK_LOG="{ROOT}/rublock.log"
 SMTPBLOCK_FLAG="$STATE_DIR/smtpblock"
+F2B_CONF="{ROOT}/etc/fail2ban/jail.d/zz-awg2-sshd.local"
 EGRESS_DIR="$STATE_DIR/egress"; EGRESS_CONF="$EGRESS_DIR/egress.conf"; EGRESS_LOG="{ROOT}/egress.log"; EGRESS_CT="{ROOT}/conntrack"
 RUDIRECT_DIR="$STATE_DIR/rudirect"; RUDIRECT_CONF="$RUDIRECT_DIR/rudirect.conf"; RUDIRECT_USER="{ROOT}/etc/awg2/rudirect"
 RUDIRECT_LOG="{ROOT}/rudirect.log"; TUNFAIL_CONF="{ROOT}/etc/awg2/tunnel-fail.conf"; TUNFAIL_LOG="{ROOT}/tunfail.log"
