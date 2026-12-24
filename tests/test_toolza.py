@@ -5062,7 +5062,8 @@ elif me == "iptables-restore":
 else:
     if "-t" in a: del a[a.index("-t"):a.index("-t") + 2]
     act(t, a)
-json.dump(T, open(f, "w"))
+# «save» состояние не пишет: он идёт в одном конвейере с «restore»
+if me != "iptables-save": json.dump(T, open(f, "w"))
 """
 for n, t in (("iptables", EG_IPT), ("iptables-save", EG_IPT), ("iptables-restore", EG_IPT),
              ("ip", """#!/usr/bin/env bash

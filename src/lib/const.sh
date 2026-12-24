@@ -352,9 +352,10 @@ EGRESS_TAG="awg2-egress"
 EGRESS_UNIT="awg2-egress.service" EGRESS_TIMER="awg2-egress-heal.timer"
 # Второй адрес со своим шлюзом — отдельная таблица. Правила: 89 — «РФ напрямую»
 # (раньше его 90) туда же; 297-299 — после туннелей (100-249): соседние сети
-# сервера по main, сам адрес и клиенты — в таблицу. 296 и 204 — проба шлюза
+# сервера по main, сам адрес и клиенты — в таблицу. 5 и 204 — проба шлюза: раньше
+# правил, которые для адреса уже поставили netplan или хостер
 EGRESS_TABLE=203 EGRESS_TMP_TABLE=204
-EGRESS_PRIO_RU=89 EGRESS_PRIO_TMP=296 EGRESS_PRIO_LAN=297 EGRESS_PRIO_SELF=298 EGRESS_PRIO=299
+EGRESS_PRIO_RU=89 EGRESS_PRIO_TMP=5 EGRESS_PRIO_LAN=297 EGRESS_PRIO_SELF=298 EGRESS_PRIO=299
 EGRESS_CT="/proc/net/nf_conntrack"
 # Кто скажет, с каким адресом нас видно
 EGRESS_SVC="https://api.ipify.org https://ifconfig.me/ip https://ipinfo.io/ip"

@@ -331,6 +331,12 @@ _egress_ask() {  # адрес [секунд на сервис]
   return 1
 }
 
+# Куда уходит трафик с этого адреса (без адреса — сервера): «шлюз устройство»
+_egress_hop() {  # [адрес]
+  ip -4 route get 1.1.1.1 ${1:+from "$1"} 2>/dev/null \
+    | awk 'NR == 1 {for (i = 1; i < NF; i++) {if ($i == "via") g = $(i + 1); if ($i == "dev") d = $(i + 1)}; print g, d}'
+}
+
 # То же через шлюз: своя таблица и правило на время пробы, клиентов не касается
 _egress_ask_gw() {  # адрес устройство шлюз
   local seen rc=0
@@ -375,11 +381,13 @@ _egress_path() {  # адрес/маска устройство [шлюз]
   EGRESS_GW="" EGRESS_SEEN=""
   if [[ -z "${3:-}" ]]; then
     info "Проверяю выход с ${1%/*}..."
-    # Уже настроенный шлюз этого адреса не считается обычным маршрутом
-    if [[ "$(egress_addr)" != "${1%/*}" || -z "$(_egress_get GW)" ]] && EGRESS_SEEN=$(_egress_ask "${1%/*}"); then return 0; fi
+    # Свой путь адреса — наш или правило «from адрес», которое уже есть на сервере
+    # (netplan, хостер), — клиентов не касается: у них адрес меняется после выбора
+    # маршрута. Проба прошла бы, а клиенты ушли бы в чужой шлюз
+    if [[ "$(_egress_hop "${1%/*}")" == "$(_egress_hop)" ]] && EGRESS_SEEN=$(_egress_ask "${1%/*}"); then return 0; fi
   fi
   for gw in ${3:-$(_egress_gws "$1" "$2")}; do
-    info "Обычным маршрутом не выйти — пробую шлюз $gw..."
+    info "Пробую выход через шлюз $gw..."
     if EGRESS_SEEN=$(_egress_ask_gw "${1%/*}" "$2" "$gw"); then EGRESS_GW="$gw"; return 0; fi
   done
   EGRESS_SEEN=""
@@ -439,7 +447,7 @@ _egress_in_use() {  # адрес
 
 # Сделанное руками по чужой инструкции: два SNAT одним клиентам спорили бы
 _egress_foreign() {
-  local net
+  local net rule
   if grep -q "toolza_awg_egress" <<< "$(nft list tables 2>/dev/null)" || compgen -G '/etc/systemd/system/awg-egress*.service' >/dev/null; then
     echo "На сервере уже настроен выход со второго адреса вручную (службы awg-egress*, таблица nft toolza_awg_egress). Сначала убери его"
     return 0
@@ -447,6 +455,13 @@ _egress_foreign() {
   while read -r net; do
     if grep -E -- "^-A POSTROUTING .*-s ${net//./\\.} .*-j SNAT" <<< "$(iptables-save -t nat 2>/dev/null)" | grep -qvE -- "--comment \"?$EGRESS_TAG\"?( |\$)"; then
       echo "В iptables уже есть своё правило SNAT для клиентов ($net). Сначала убери его"
+      return 0
+    fi
+    # Правила туннелей Тулзы — до 250, свои отсеиваются
+    rule=$(ip rule show 2>/dev/null | awk -v n="$net" '{p = $1; sub(/:$/, "", p); $1 = p; $0 = $0; $1 = $1}
+             $2 == "from" && $3 == n && p >= 250' | grep -vxFf <(_egress_ip_have; echo) | head -1)
+    if [[ -n "$rule" ]]; then
+      echo "Клиентам ($net) уже задан свой маршрут — ip rule ${rule%% *}: ${rule#* } (обычно из netplan). Сначала убери его"
       return 0
     fi
   done < <(_egress_nets)

@@ -520,7 +520,7 @@ echo "── второй адрес со своим шлюзом, «РФ нап
 r=0; egress_enable $B2 > "$T/o" 2>&1 || r=$?
 ok "шлюз найден сам, прежний адрес сменён" '(( r == 0 )) && [[ "$(_egress_get ADDR) $(_egress_get GW)" == "$B2 198.51.100.1" ]] || { cat "$T/o" "$EGRESS_LOG"; false; }'
 ok "оба клиента видны с $B2, пробных правил не осталось" \
-  '[[ "$(both)" == "$B2 $B2" ]] && ! grep -qE "lookup 204|^296:" <<< "$(ip rule show)"'
+  '[[ "$(both)" == "$B2 $B2" ]] && ! grep -qE "lookup 204|^5:" <<< "$(ip rule show)"'
 ok "сервер — с основного; прямой выход Xray (сокет с адресом выхода) — с $B2" \
   '[[ "$(curl -s --max-time 2 http://9.9.9.9/)" == $A && "$(curl -s --max-time 2 --interface $B2 http://9.9.9.9/)" == $B2 ]]'
 # Клиент в туннеле (WARP) и «РФ напрямую»: метка и правило 90, как ставит rudirect
@@ -547,7 +547,20 @@ echo "── выключение ──"
 egress_disable > "$T/o" 2>&1
 ok "клиенты снова с основного, правил, маршрутов и меток не осталось" \
   '[[ "$(both)" == "$A $A" ]] && ! grep -q awg2-egress <<< "$(iptables-save)" \
-   && ! grep -qE "^(89|29[6-9]):" <<< "$(ip rule show)" && [[ -z "$(ip route show table 203 2>/dev/null)" ]]'
+   && ! grep -qE "^(5|89|29[7-9]):" <<< "$(ip rule show)" && [[ -z "$(ip route show table 203 2>/dev/null)" ]]'
+echo "── у адреса уже своё правило на сервере (netplan, cloud-init, хостер) ──"
+# Сам сервер выходит с адреса по этому правилу, а клиентов оно не касается
+ip route add default via 198.51.100.1 dev eth0 table 178; ip rule add from $B2 lookup 178 priority 100
+ok "с адреса сервер выходит и без Тулзы" '[[ "$(curl -s --max-time 2 --interface $B2 http://9.9.9.9/)" == $B2 ]]'
+r=0; egress_enable $B2 > "$T/o" 2>&1 || r=$?
+ok "свой шлюз замечен, клиенты видны с $B2" \
+  '(( r == 0 )) && [[ "$(_egress_get GW)" == 198.51.100.1 && "$(both)" == "$B2 $B2" ]] || { cat "$T/o"; both; false; }'
+ok "неверный шлюз и при таком правиле — отказ" '! egress_enable $B2 198.51.100.77 &>"$T/o" && [[ "$EGRESS_WHY" == nopath && "$(both)" == "$B2 $B2" ]]'
+egress_disable &>/dev/null
+ip rule add from 10.23.45.0/24 lookup 178 priority 299
+ok "маршрут клиентов уже задан вручную — отказ с номером правила" \
+  '! egress_enable $B2 &>"$T/o" && grep -q "10.23.45.0/24.*299.*lookup 178" "$T/o" && ! egress_on && grep -q "^299:" <<< "$(ip rule show)"'
+ip rule del priority 299; ip rule del priority 100; ip route flush table 178
 elif [[ "$PART" == dns ]]; then
 echo "── Шифрованный DNS: перехват с awg0 и wgobf0 на настоящем трафике ──"
 ok "без перехвата DNS клиента обфускатора уходит в интернет открыто, DoT открыт" \
