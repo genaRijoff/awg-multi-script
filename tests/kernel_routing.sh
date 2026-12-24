@@ -507,7 +507,11 @@ ip addr del $A/24 dev eth0; ip addr add $A/24 dev eth0; ip route replace default
 ok "второй адрес стал первым — Endpoint клиентов всё равно основной" \
   '[[ "$(ip -4 -o addr show dev eth0 | awk "NR == 1 {print \$4}")" != $A/24 && "$(egress_probe)" == ok && "$(public_ip)" == $A && "$(_egress_main)" == $A ]]'
 echo "── адрес пропал: клиенты остановлены, основной не показан ──"
-ip addr del $B/24 dev eth0; ip route replace default via 203.0.113.1; heal; from_main >/dev/null
+# До сторожа — до минуты: сосед ещё помнит, где был адрес, и ответы приходят
+from_main >/dev/null; ip addr del $B/24 dev eth0; ip route replace default via 203.0.113.1
+o="$(both) $(udp_see "$CA" 2>/dev/null)"; n=$(from_main)
+ok "сразу после пропажи, до сторожа, основной не виден: $o, пакетов с него $n" '[[ " $o " != *" $A "* && "$n" == 0 ]]'
+heal; from_main >/dev/null
 ok "оба клиента без интернета, отметка для бота есть" '[[ "$(both)" == "NO NO" ]] && egress_lost'
 n=$(from_main); ok "с основного адреса не ушло ничего: $n" '[[ "$n" == 0 ]]'
 ok "к соседям и к самому серверу клиент ходит" \
@@ -536,7 +540,10 @@ from_main >/dev/null
 ip rule flush; ip rule add lookup main priority 32766; ip rule add lookup default priority 32767; ip rule add fwmark "$RUDIRECT_MARK" lookup main priority 90
 ok "правила маршрутов слетели — клиент без интернета, но не с основного адреса" '[[ "$(see "$CA" 9.9.9.9)" == NO && "$(from_main)" == 0 ]]'
 ok "сторож вернул" '! egress_rules_ok && heal && egress_rules_ok && [[ "$(see "$CA" 9.9.9.9) $(see "$CA" 77.88.8.8)" == "$B2 $B2" ]]'
-ip addr del $B2/24 dev eth0; heal; from_main >/dev/null
+from_main >/dev/null; ip addr del $B2/24 dev eth0
+o="$(both) $(see "$CA" 77.88.8.8)"; n=$(from_main)
+ok "свой шлюз, до сторожа: основной не виден: $o, пакетов с него $n" '[[ " $o " != *" $A "* && "$n" == 0 ]]'
+heal; from_main >/dev/null
 ok "адрес пропал: стоит и обычный трафик, и «РФ напрямую»" '[[ "$(see "$CA" 9.9.9.9) $(see "$CA" 77.88.8.8)" == "NO NO" && "$(from_main)" == 0 ]]'
 ip addr add $B2/24 dev eth0; heal
 ok "вернулся — работают" '[[ "$(see "$CA" 9.9.9.9) $(see "$CA" 77.88.8.8)" == "$B2 $B2" ]]'
