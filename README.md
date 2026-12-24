@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-ffffff?style=flat-square&labelColor=000000)](https://opensource.org/licenses/MIT)
 [![Platform](https://img.shields.io/badge/Ubuntu%2024%20%2F%20Debian%2012%2B-E95420?style=flat-square&logo=ubuntu&logoColor=white)](https://ubuntu.com/)
 [![Protocol](https://img.shields.io/badge/AWG-2.0%20%2F%203.1-00d4ff?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-v1.3.6-ff6b00?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-v1.3.7-ff6b00?style=flat-square)](#)
 [![Installs](https://img.shields.io/github/downloads/genaRijoff/awg-multi-script/stats/total?label=%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8&color=2ea44f&style=flat-square)](#счётчик-установок)
 
 <br>
@@ -561,8 +561,8 @@ VPN сразу получают отказ (не висят до таймаут�
 - Второй адрес берут у хостера и добавляют в настройки сети сервера. Тулза показывает
   найденные адреса и включает только тот, с которого правда выйти в интернет. Свой шлюз
   адреса она ищет сама, не нашла — попросит.
-- **Адрес пропал с сервера — клиенты остановлены**, а не ушли с основного; вернулся —
-  работают снова через минуту. Бот сообщит, если адрес пропал или с него не выйти.
+- **Адрес пропал с сервера — клиенты в течение минуты остановлены**, а не ушли с основного;
+  вернулся — через минуту работают снова. Бот сообщит, если адрес пропал или с него не выйти.
 - **Вход на второй адрес закрыт** — ни портов, ни пинга: иначе сканер связал бы его с
   основным по одинаковым службам. Если на нём твой SSH, панель, служба или Endpoint
   клиентов, Тулза не закроет его молча, а скажет, чем он занят. Вход можно оставить открытым.
@@ -995,6 +995,6 @@ python3 tests/test_kernel_routing.py  # маршруты туннелей на �
 
 *Сообщество [AWG-Toolza](https://t.me/awgToolza)*
 
-**AWG Toolza v1.3.6** · MIT License
+**AWG Toolza v1.3.7** · MIT License
 
 </div>
