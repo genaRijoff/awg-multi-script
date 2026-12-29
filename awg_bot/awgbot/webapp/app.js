@@ -679,7 +679,7 @@ function menuToChat() {
 const NAV = [
   ["/", "house", "Обзор"], ["/clients", "users", "Клиенты"], ["/tunnels", "waypoints", "Туннели"], ["/server", "server", "Сервер"],
   ["/diag", "stethoscope", "Диагностика"], ["/update", "circle-arrow-up", "Обновление"], ["/backup", "archive", "Бэкапы"],
-  ["/wgobf", "shield", "Обфускатор"], ["/bot", "bot", "Бот"],
+  ["/wgobf", "shield", "Обфускатор"], ["/turn", "globe", "TURN"], ["/bot", "bot", "Бот"],
 ];
 const topEl = document.getElementById("top"), railEl = document.getElementById("rail"), tabEl = document.getElementById("tabbar"),
   moreEl = document.getElementById("more"), scrim = document.getElementById("scrim"), drawerEl = document.getElementById("drawer");
@@ -1669,6 +1669,21 @@ function sheet(title, options) {
     close = sheetOpen(box, () => done(null));
   });
 }
+// Ввод строки снизу: заголовок (строка) → текст или null
+function inputSheet(title, opts = {}) {
+  return new Promise((done) => {
+    let close = null;
+    const inp = h("input", { value: opts.value || "", placeholder: opts.placeholder || "",
+      inputmode: opts.inputmode || null, autocapitalize: "off", autocomplete: "off" });
+    const ok = () => { done(inp.value.trim()); close(); };
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); ok(); } });
+    const box = h("div", { class: "sheet" }, h("h3", {}, title), h("div", { style: "padding:0 4px 8px" }, inp),
+      h("button", { class: "btn-primary", onclick: ok }, "OK"),
+      h("button", { class: "muted", onclick: () => close() }, "Отмена"));
+    close = sheetOpen(box, () => done(null));
+    setTimeout(() => { inp.focus(); inp.select && inp.select(); }, 60);
+  });
+}
 // Кнопка на время действия гаснет; ошибка — всплывающим окном. fn(here): here() —
 // человек всё ещё на экране, с которого начал (stay): переходы и перерисовка — только тогда
 async function busy(btn, fn) {
@@ -1709,7 +1724,8 @@ const route = (re, fn) => { routes.push([re, fn]); return re; };
 const go = (path) => { if (curPath() === path) render(); else location.hash = path; };
 const replace = (path) => { location.replace("#" + path); };
 const back = () => (history.length > 1 ? history.back() : go("/"));
-const CLIENT_SUB = /^\/client\//;
+// Карточки клиентов (awg0 и TURN) открываются в правой панели, список слева остаётся
+const CLIENT_SUB = /^\/(client|turnc|turnu)\//;
 // Номер посещения экрана: растёт, когда открыт другой экран, но не когда обновлён
 // тот же. here = stay() до запроса; после ответа here() — человек всё ещё на том же
 // экране. Иначе перерисовка стёрла бы ввод на новом, а «Назад» увело бы с него
@@ -1722,18 +1738,23 @@ function backTo(here, path) { if (here()) back(); else if (curPath() === path) r
 function renamedTo(here, was, now) { if (here()) backWith(() => now); else if ((curPath() + "/").indexOf(was + "/") === 0) replace(now); }
 
 function openDrawer(path) {
-  const sub = /^\/client\/[^/]+\/./.test(path), name = decodeURIComponent((path.match(/^\/client\/([^/]+)/) || [])[1] || "");
+  const mu = path.match(/^\/turnu\/(wdtt|csqtt)\/([^/]+)/);
+  const m = path.match(/^\/(client|turnc)\/([^/]+)(\/.)?/);
+  const turnc = m && m[1] === "turnc", turnu = !!mu, sub = turnu ? /\/qr$/.test(path) : !!(m && m[3]);
+  const name = turnu ? decodeURIComponent(mu[2]) : decodeURIComponent((m && m[2]) || "");
+  const eyebrow = turnu ? "TURN-пользователь " + mu[1] : turnc ? "TURN-клиент" : "клиент";
   drawerEl.replaceChildren(
     h("header", {}, sub ? h("button", { class: "ibtn", "aria-label": "Назад", title: "Назад", onclick: back }, icon("arrow-left")) : null,
-      h("div", {}, h("div", { class: "eyebrow", style: "margin:0" }, "клиент"), h("h2", {}, name)),
+      h("div", {}, h("div", { class: "eyebrow", style: "margin:0" }, eyebrow), h("h2", {}, name)),
       h("div", { class: "grow" }),
       h("button", { class: "ibtn", "aria-label": "Закрыть", title: "Закрыть (Esc)", onclick: () => go("/clients") }, icon("x"))),
     h("div", { class: "body" }));
   drawerEl.classList.add("on");
   syncScrim();
   trapOpen(drawerEl);
-  // Строка клиента в таблице — подсвечена, пока открыта его карточка
-  root.querySelectorAll("[data-name]").forEach((el) => el.classList.toggle("cur", el.dataset.name === name));
+  // Строка клиента в таблице — подсвечена, пока открыта его карточка (по ключу: имена могут совпадать)
+  const mkey = turnu ? (mu[1] + ":" + mu[2]) : name;
+  root.querySelectorAll("[data-key]").forEach((el) => el.classList.toggle("cur", el.dataset.key === mkey));
   return drawerEl.querySelector(".body");
 }
 function closeDrawer() {
@@ -2187,6 +2208,11 @@ function quick(btn, title, args, then = render, timeout = 600) {
 async function quickAsk(btn, question, title, args, then) {
   if (await confirmTg(question)) await quick(btn, title, args, then);
 }
+// Удаление TURN-клиента (обычный WG): подтверждение, затем список клиентов
+function turnDelete(btn, name) {
+  return quickAsk(btn, `Удалить TURN-клиента ${name}? Его конфиг перестанет работать.`,
+    "TURN-клиент удалён", ["turn", "wg", "del", name], () => { S.clients = null; go("/clients"); });
+}
 async function jobAsk(ctx, question, title, args, done) {
   if (await confirmTg(question)) await runJob(ctx, title, args, done);
 }
@@ -2287,6 +2313,7 @@ const xrayNameMs = (r, t) => xrayName(r, t) + xrayMs(r, t);
 const cutName = (t, n) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
 // subOpen — серверы подписки каждый своим выходом (только те, куда кто-то идёт);
 // иначе — одним выходом «📡 название подписки», сервер клиента — в подсказке (det)
+const ck = (c) => c.key || c.name;
 function exitsModel(rows, r, subOpen) {
   r = r || {};
   const ex = [{ id: "direct", name: "Напрямую", short: "Direct", c: "var(--muted)" }], det = {};
@@ -2302,7 +2329,7 @@ function exitsModel(rows, r, subOpen) {
     if (kind === "xray") {
       if (c.xray === false) return "direct";
       const out = c.xray_out || (r.main && r.main !== "balancer" ? r.main : "");
-      if (isSubTag(out) && !subOpen && subOf(r, out)) { det[c.name] = xrayName(r, out); return subExit(subOf(r, out)); }
+      if (isSubTag(out) && !subOpen && subOf(r, out)) { det[ck(c)] = xrayName(r, out); return subExit(subOf(r, out)); }
       if (isSubTag(out)) return add("x:" + out, "📡 " + xrayName(r, out), cutName(xrayName(r, out), 14), null, "Xray", true);
       return add("x:" + (out || "main"), out ? "Xray · " + xrayName(r, out) : r.main === "balancer" ? "Xray · балансировщик" : "Xray", out || "Xray", null, "Xray");
     }
@@ -2314,7 +2341,7 @@ function exitsModel(rows, r, subOpen) {
     return "direct";
   };
   const of = {};
-  for (const c of rows) of[c.name] = pick(c);
+  for (const c of rows) of[ck(c)] = pick(c);
   // Выходы, на которые сейчас никто не идёт, — тоже на схеме
   // Серверы подписки, куда никто не идёт, — не по одному: одним выходом подписки (или никак, если развёрнуто)
   if (kind === "xray" && r.per_client) (r.tags || []).forEach((t) => (isSubTag(t) ? (subOpen || !subOf(r, t) ? null : subExit(subOf(r, t)))
@@ -2354,7 +2381,7 @@ function xrayShort(tags) {
 // Подпись выхода: длинный тег Xray — «Xray · коротко», полное имя — подсказкой
 const exitLabel = (e, max = 24) => (e.name.length <= max ? e.name
   : e.grp === "Xray" && e.id !== "x:main" ? "Xray · " + e.short : e.name.slice(0, max - 1) + "…");
-const routeChip = (c, mdl) => { const e = mdl.get(mdl.of[c.name]); return h("span", { class: "rt", title: e.name }, h("i", { style: `background:${e.c}` }), e.short); };
+const routeChip = (c, mdl) => { const e = mdl.get(mdl.of[ck(c)]); return h("span", { class: "rt", title: e.name }, h("i", { style: `background:${e.c}` }), e.short); };
 
 // Скорость: байт/с → «12.4 Мбит/с»
 function fmtRate(bps) {
@@ -2370,7 +2397,7 @@ const rateText = (bps) => fmtRate(bps).join(" ");
 function routesView(rows, mdl) {
   const by = {};
   for (const c of rows) {
-    const id = mdl.of[c.name], x = by[id] || (by[id] = { e: mdl.get(id), clients: [], today: 0 });
+    const id = mdl.of[ck(c)], x = by[id] || (by[id] = { e: mdl.get(id), clients: [], today: 0 });
     x.clients.push(c); x.today += c.today || 0;
   }
   // Выход, куда сейчас никто не идёт (свободный выход Xray, нода), — в конце списка
@@ -2395,7 +2422,7 @@ function routesView(rows, mdl) {
       rc.classList.toggle("open", all);
       rc.replaceChildren(...(all ? clients : clients.slice(0, MAXCHIPS)).map((c) => h("a", {
         class: "cchip" + (c.blocked ? " bad" : c.online ? " on" : ""),
-        title: ((mdl.det || {})[c.name] ? mdl.det[c.name] + " · " : "") + (c.blocked ? blockedWord(c) : seen(c)),
+        title: ((mdl.det || {})[ck(c)] ? mdl.det[c.name] + " · " : "") + (c.blocked ? blockedWord(c) : seen(c)),
         onclick: (ev) => { ev.stopPropagation(); go("/client/" + encodeURIComponent(c.name)); } }, c.name)),
       n > MAXCHIPS ? h("a", { class: "xmore", role: "button",
         onclick: (ev) => { ev.stopPropagation(); open[id] = !all; fill(); } }, all ? "свернуть" : `ещё ${n - MAXCHIPS}`) : null);
@@ -2410,7 +2437,7 @@ function routesView(rows, mdl) {
       const on = x.clients.filter((c) => c.online).length, n = x.clients.length;
       const clients = sortRows(x.clients, "activity");
       // Выход подписки — какие её серверы заняты
-      const srv = /^x:sub\d$/.test(x.e.id) ? x.clients.map((c) => (mdl.det || {})[c.name]).filter((v, i, a) => v && a.indexOf(v) === i) : [];
+      const srv = /^x:sub\d$/.test(x.e.id) ? x.clients.map((c) => (mdl.det || {})[ck(c)]).filter((v, i, a) => v && a.indexOf(v) === i) : [];
       return h("div", { class: "rx", onclick: () => go("/tunnels") },
         h("i", { class: "sw", style: `background:${x.e.c}` }),
         h("div", { class: "rm" }, h("b", { title: x.e.tip || x.e.name }, exitLabel(x.e)),
@@ -2425,7 +2452,7 @@ function routesView(rows, mdl) {
 // Клиенты WG + обфускатора в виде «список»: строка на выход (напрямую, WARP),
 // клиенты чипами (нажатие — карточка клиента обфускатора)
 function wgobfRoutes(wrows, wmdl) {
-  const groups = wmdl.ex.map((e) => ({ e, rows: wrows.filter((c) => wmdl.of[c.name] === e.id) })).filter((g) => g.rows.length);
+  const groups = wmdl.ex.map((e) => ({ e, rows: wrows.filter((c) => wmdl.of[ck(c)] === e.id) })).filter((g) => g.rows.length);
   return h("div", { class: "rlist" }, groups.map(({ e, rows }) => {
     const on = rows.filter((c) => c.online).length, n = rows.length, total = rows.reduce((a, c) => a + (c.today || 0), 0);
     return h("div", { class: "rx", onclick: () => go("/wgobf") },
@@ -2531,7 +2558,10 @@ function topology(el, rows, mdl, srvLabel, opt) {
   // листается внутри неё (колесо, тачпад, палец); awg0 и выходы стоят на месте
   const scroll = shown.length > MAXC;
   const cname = (c) => (c.name.length > 16 ? c.name.slice(0, 15) + "…" : c.name);
-  const exits = mdl.ex.filter((e) => e.id !== "direct" || shown.some((c) => mdl.of[c.name] === "direct") || mdl.ex.length === 1);
+  const cpathMap = {};
+  rows.forEach((c) => { cpathMap[ck(c)] = c.uw ? `/turnu/${c.uw}/${encodeURIComponent(c.pass)}`
+    : (c.turn ? "/turnc/" : "/client/") + encodeURIComponent(c.name); });
+  const exits = mdl.ex.filter((e) => e.id !== "direct" || shown.some((c) => mdl.of[ck(c)] === "direct") || mdl.ex.length === 1);
   const row = narrow ? 44 : 46, Hc = Math.max(scroll ? MAXC : shown.length, exits.length, 2) * row + 24;
   const cap = scroll ? 22 : 0, Hh = Hc + cap;
   const exLabel = (e) => (narrow ? (e.short.length > 10 ? e.short.slice(0, 9) + "…" : e.short) : exitLabel(e));
@@ -2551,25 +2581,25 @@ function topology(el, rows, mdl, srvLabel, opt) {
   const bez = (x1, y1, x2, y2) => { const m = (x1 + x2) / 2; return `M${x1},${y1} C${m},${y1} ${m},${y2} ${x2},${y2}`; };
   const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
   const sum = {}, maxT = Math.max(1, ...rows.map((c) => c.today || 0));
-  rows.forEach((c) => { const e = mdl.of[c.name]; sum[e] = (sum[e] || 0) + (c.today || 0); });
+  rows.forEach((c) => { const e = mdl.of[ck(c)]; sum[e] = (sum[e] || 0) + (c.today || 0); });
   const maxE = Math.max(1, ...Object.values(sum));
   const csub = (c) => c.sub || (c.blocked ? blockedWord(c) : c.online ? `${fmtBytes(c.today || 0)} сегодня` : c.handshake ? `${fmtDur(c.ago)} назад` : "не подключался");
-  const ctitle = (c) => `${c.name} → ${mdl.get(mdl.of[c.name]).name}` + ((mdl.det || {})[c.name] ? ": " + mdl.det[c.name] : "");
+  const ctitle = (c) => `${c.name} → ${mdl.get(mdl.of[ck(c)]).name}` + ((mdl.det || {})[ck(c)] ? ": " + mdl.det[ck(c)] : "");
   // Линии клиент → awg0 (у листаемого столбца — только видимых клиентов)
   const links = (y0) => {
     let p = "";
     shown.forEach((c, i) => {
       const y = cy(i) - y0;
       if (y < 6 || y > Hc - 6) return;
-      const e = mdl.get(mdl.of[c.name]), d = bez(cx + 9, y, sx - sw / 2, sy), t = (c.today || 0) / maxT;
-      p += `<path class="link ${c.online ? "" : "off"}" data-c="${esc(c.name)}" data-e="${esc(e.id)}" d="${d}" stroke="${c.blocked ? "var(--red)" : e.c}"/>`;
-      if (c.online) p += `<path class="flow" data-c="${esc(c.name)}" data-e="${esc(e.id)}" d="${d}" stroke="${e.c}" style="animation-duration:${(7 - t * 4.5).toFixed(1)}s"/>`;
+      const e = mdl.get(mdl.of[ck(c)]), d = bez(cx + 9, y, sx - sw / 2, sy), t = (c.today || 0) / maxT;
+      p += `<path class="link ${c.online ? "" : "off"}" data-c="${esc(ck(c))}" data-e="${esc(e.id)}" d="${d}" stroke="${c.blocked ? "var(--red)" : e.c}"/>`;
+      if (c.online) p += `<path class="flow" data-c="${esc(ck(c))}" data-e="${esc(e.id)}" d="${d}" stroke="${e.c}" style="animation-duration:${(7 - t * 4.5).toFixed(1)}s"/>`;
     });
     return p;
   };
   // Толщина линии к выходу — трафик за сегодня; бегущие точки — только пока через
   // выход идёт кто-то в сети (никого нет — линия стоит)
-  const used = new Set(rows.filter((c) => c.online && !c.blocked).map((c) => mdl.of[c.name]));
+  const used = new Set(rows.filter((c) => c.online && !c.blocked).map((c) => mdl.of[ck(c)]));
   let s = "";
   exits.forEach((e, j) => {
     const d = bez(sx + sw / 2, sy, exX - 11, ey(j)), t = (sum[e.id] || 0) / maxE;
@@ -2580,7 +2610,7 @@ function topology(el, rows, mdl, srvLabel, opt) {
     s += links(0);
     shown.forEach((c, i) => {
       const col = c.blocked ? "var(--red)" : c.online ? "var(--ok)" : "var(--dim)";
-      s += `<g class="node" data-c="${esc(c.name)}" data-e="${esc(mdl.of[c.name])}"><title>${esc(ctitle(c))}</title>
+      s += `<g class="node" data-c="${esc(ck(c))}" data-e="${esc(mdl.of[ck(c)])}"><title>${esc(ctitle(c))}</title>
         <circle cx="${cx}" cy="${cy(i)}" r="${c.online ? 6 : 5}" fill="${col}"/>
         ${c.online ? `<circle cx="${cx}" cy="${cy(i)}" r="10" fill="none" stroke="${col}" stroke-opacity=".3"/>` : ""}
         <text class="lbl" x="${cx - 16}" y="${cy(i) + (narrow ? 4 : 0)}" text-anchor="end">${esc(cname(c))}</text>
@@ -2603,7 +2633,7 @@ function topology(el, rows, mdl, srvLabel, opt) {
     // Столбец клиентов — обычная прокрутка браузера; линии перерисовываются по ней
     const prev = S[stKey] || 0;
     const inner = h("div", { class: "tci", style: `height:${shown.length * row + 24}px` }, shown.map((c, i) => h("div", {
-      class: "node tc", "data-c": c.name, "data-e": mdl.of[c.name], title: ctitle(c), style: `top:${cy(i) - row / 2}px;height:${row}px` },
+      class: "node tc", "data-c": ck(c), "data-e": mdl.of[ck(c)], title: ctitle(c), style: `top:${cy(i) - row / 2}px;height:${row}px` },
     h("span", { class: "tn" }, h("b", {}, cname(c)), narrow ? null : h("small", {}, csub(c))),
     h("i", { class: "dot" + (c.blocked ? " bad" : c.online ? " on" : "") }))));
     const col = h("div", { class: "tcl", style: `width:${cx + 14}px;height:${Hc}px` }, inner);
@@ -2626,8 +2656,8 @@ function topology(el, rows, mdl, srvLabel, opt) {
       });
     });
     g.addEventListener("mouseleave", () => { el.classList.remove("dimmed"); el.querySelectorAll(".hl").forEach((p) => p.classList.remove("hl")); });
-    g.addEventListener("click", () => go(g.dataset.srv ? opt.hubPath || "/server" : g.dataset.c ? cpath(g.dataset.c)
-      : opt.exitPath || "/tunnels"));
+    g.addEventListener("click", () => go(g.dataset.srv ? opt.hubPath || "/server"
+      : g.dataset.c ? (cpathMap[g.dataset.c] || cpath(g.dataset.c)) : opt.exitPath || "/tunnels"));
   });
 }
 
@@ -3110,7 +3140,7 @@ route(/^\/$/, async (ctx) => {
     foot);
   }
 
-  const tun = rows.filter((c) => mdl.of[c.name] !== "direct").length;
+  const tun = rows.filter((c) => mdl.of[ck(c)] !== "direct").length;
   const via = mdl.ex.filter((e) => e.id !== "direct").map((e) => e.grp || e.short).filter((v, i, a) => a.indexOf(v) === i).join("/");
   const [uD, uDu, uH, uHu] = uptimeParts(d.uptime);
   const speedV = h("span", {}, "—"), speedU = h("small", {}, "Мбит/с");
@@ -3138,10 +3168,10 @@ route(/^\/$/, async (ctx) => {
   const vseg = (v) => h("div", { class: "seg rseg", role: "group", "aria-label": "Вид маршрутов" }, [["map", "схема"], ["list", "список"]].map(([k, t]) =>
     h("button", { class: v === k ? "on" : null, "aria-pressed": String(v === k), onclick: () => { setPref("routes", k); drawRoutes(); } }, t)));
   // Подпись окна Phobos: сколько идут через туннель, сколько ждут выключенный туннель
-  const wtun = wrows.filter((c) => wmdl.of[c.name] !== "direct");
-  const widle = wrows.filter((c) => (c.route || "direct") !== "direct" && wmdl.of[c.name] === "direct");
+  const wtun = wrows.filter((c) => wmdl.of[ck(c)] !== "direct");
+  const widle = wrows.filter((c) => (c.route || "direct") !== "direct" && wmdl.of[ck(c)] === "direct");
   const uniq = (v, i, a) => a.indexOf(v) === i;
-  const wviaT = wtun.map((c) => { const e = wmdl.get(wmdl.of[c.name]); return e.grp || e.short; }).filter(uniq).join("/");
+  const wviaT = wtun.map((c) => { const e = wmdl.get(wmdl.of[ck(c)]); return e.grp || e.short; }).filter(uniq).join("/");
   const widleK = widle.map((c) => wgobfSplit(c.route)[0]).filter(uniq);
   const idleT = widleK.length !== 1 ? "туннель выключен" : widleK[0] === "exits" ? "exit-ноды выключены" : WG_TUN[widleK[0]] + " выключен";
   const wvia = [wtun.length ? (wtun.length === wrows.length ? "идут через " + wviaT : `через ${wviaT}: ${wtun.length}`) : "",
@@ -3180,7 +3210,7 @@ route(/^\/$/, async (ctx) => {
       h("div", { class: "rhead" },
         h("div", { class: "legend" }, v === "map" ? mdl.ex
           // «Напрямую» — в легенде, только если кто-то и правда идёт напрямую (как на схеме)
-          .filter((e) => e.id !== "direct" || mdl.ex.length === 1 || rows.some((c) => mdl.of[c.name] === "direct"))
+          .filter((e) => e.id !== "direct" || mdl.ex.length === 1 || rows.some((c) => mdl.of[ck(c)] === "direct"))
           .map((e) => h("span", { title: e.tip || e.name }, h("i", { style: `background:${e.c}` }), e.short)) : null),
         h("div", { class: "rsegs" }, sseg(), vseg(v))),
       ...(topo ? [topo] : routesView(rows, mdl)));
@@ -3214,7 +3244,7 @@ route(/^\/$/, async (ctx) => {
         h("div", { class: "in" }, h("div", { class: "big" }, h("div", { class: "dn" }, lrx, lrxU), h("div", { class: "up" }, ltx, ltxU)), chart,
           h("div", { class: "eyebrow", style: "margin-top:16px" }, "больше всех сегодня"),
           topToday.length ? h("div", { class: "talk" }, topToday.map((c) => h("div", { class: "trow", onclick: () => go("/client/" + encodeURIComponent(c.name)) },
-            h("span", { class: "n" }, c.name), h("div", { class: "tbar" }, h("i", { style: `width:${(c.today * 100 / tmax).toFixed(1)}%;background:${mdl.get(mdl.of[c.name]).c}` })),
+            h("span", { class: "n" }, c.name), h("div", { class: "tbar" }, h("i", { style: `width:${(c.today * 100 / tmax).toFixed(1)}%;background:${mdl.get(mdl.of[ck(c)]).c}` })),
             h("span", { class: "s mono" }, fmtBytes(c.today))))) : h("div", { class: "muted small" }, "сегодня трафика ещё не было")))),
     trafficBox(traffic),
     h("div", { class: "g ov2" },
@@ -3274,6 +3304,8 @@ route(/^\/$/, async (ctx) => {
 
 // ── Клиенты ───────────────────────────────────────────────
 const FILTERS = [["all", "Все"], ["online", "Онлайн"], ["blocked", "Заблок."], ["mon", "Мониторинг"]];
+// Транспорт клиента: awg0, TURN-SRTP (обычный WG), пользователи WDTT/csqtt
+const TRANS = [["all", "Все"], ["awg", "AWG"], ["turn", "TURN-SRTP"], ["wdtt", "WDTT"], ["csqtt", "csqtt"]];
 const EXPIRES = [["", "♾ Бессрочно"], ["+1h", "1 час"], ["+1d", "1 день"], ["+7d", "7 дней"], ["+30d", "30 дней"]];
 
 const blockedWord = (c) => (c.blocked_by === "traffic" ? "лимит исчерпан" : c.blocked_by === "meta" ? "метка повреждена" : "срок истёк");
@@ -3296,6 +3328,11 @@ async function loadClients() {
   S.clients = await post("/api/clients");
   if (!S.sort) S.sort = S.clients.sort || "activity";
   return S.clients;
+}
+// Пользователи wdtt/csqtt (их стор у стороннего TURN-сервера) — отдельный список
+async function loadTurnUsers(v) {
+  const d = await call("turn", "users", v);
+  return (d && d.rows) || [];
 }
 const byName = (name) => (S.clients && S.clients.rows || []).find((c) => c.name === name);
 // Веб-панель без Telegram-бота: уведомлений и автобэкапов в чат не будет
@@ -3480,6 +3517,7 @@ function clientChart(name) {
 
 const CLIENTS_RE = route(/^\/clients$/, async (ctx) => {
   await loadClients();
+  if (!S.transport) S.transport = pref("xport", "all");
   const D = () => S.clients;                 // карточка справа обновляет S.clients — список рисуется заново
   // На ПК — таблица или карточки сеткой; на телефоне и в Mini App — карточки или строки
   const wide = desk(), kskin = cardsSkin();
@@ -3502,31 +3540,108 @@ const CLIENTS_RE = route(/^\/clients$/, async (ctx) => {
       if (ctx.live() && S.listRedraw) S.listRedraw();
     }).catch(() => {});
   }
-  const tabs = h("div"), toolbar = h("div", { class: kskin ? "ktools" : "ctools" }), list = h("div"), bar = h("div", { class: "bar", style: "display:none" });
   const kseg = h("div"), stats = h("div");
   const headBox = h("div");
+  const tabs = h("div"), toolbar = h("div", { class: kskin ? "ktools" : "ctools" }), list = h("div"), bar = h("div", { class: "bar", style: "display:none" });
   const search = h("input", { type: "search", placeholder: kskin ? "Поиск" : "Поиск по имени, IP, заметке", value: S.q, "aria-label": "Поиск",
     oninput: () => { S.q = search.value.trim().toLowerCase(); draw(); } });
   // Поле поиска остаётся в панели инструментов навсегда: пересоздай его draw() — фокус пропал бы после каждой буквы
   toolbar.append(h("div", { class: "search" }, icon("search"), search));
-  const count = (k) => D().rows.filter((c) => k === "all" || (k === "online" && c.online) || (k === "blocked" && c.blocked)
+  const allRows = () => D().rows || [];
+  // Метка транспорта: TURN SRTP (обычный WG) / TURN WDTT / TURN csqtt
+  const kindOf = (c) => c.uw ? ("TURN " + (c.uw === "wdtt" ? "WDTT" : "csqtt")) : c.turn ? "TURN SRTP" : "";
+  const trows = () => allRows().filter((c) => S.transport === "all"
+    || (S.transport === "turn" && c.turn && !c.uw)
+    || (S.transport === "awg" && !c.turn && !c.uw)
+    || (S.transport === "wdtt" && c.uw === "wdtt")
+    || (S.transport === "csqtt" && c.uw === "csqtt"));
+  const count = (k) => trows().filter((c) => k === "all" || (k === "online" && c.online) || (k === "blocked" && c.blocked)
     || (k === "mon" && c.mon)).length;
 
   function visible() {
-    return sortRows(D().rows, S.sort).filter((c) =>
+    return sortRows(trows(), S.sort).filter((c) =>
       (S.filter === "all" || (S.filter === "online" && c.online) || (S.filter === "blocked" && c.blocked) || (S.filter === "mon" && c.mon))
       && (!S.q || `${c.name} ${c.ip} ${c.note || ""}`.toLowerCase().includes(S.q)));
   }
+  const tpBar = () => h("div", { class: "chips tpchips" }, TRANS.map(([k, l]) => h("button", {
+    class: S.transport === k ? "on" : null, onclick: () => { S.transport = k; setPref("xport", k); render(); } }, l)));
   const toggle = (c) => { S.select.has(c.name) ? S.select.delete(c.name) : S.select.add(c.name); draw(); };
-  const open = (c) => (S.select ? toggle(c) : go("/client/" + encodeURIComponent(c.name)));
+  const open = (c) => (S.select ? toggle(c) : go(c.uw ? `/turnu/${c.uw}/${encodeURIComponent(c.pass)}` : (c.turn ? "/turnc/" : "/client/") + encodeURIComponent(c.name)));
+  // TURN-клиент, связанный с клиентом awg0, показывается сразу под ним; стрелка сворачивает пару
+  const turnSet = () => (S.turnHide instanceof Set ? S.turnHide : (S.turnHide = new Set()));
+  const turnToggle = (name) => { const s = turnSet(); s.has(name) ? s.delete(name) : s.add(name); draw(); };
+  function ordered(rows) {
+    const parentKey = {};
+    rows.forEach((c) => { if (!c.turn && !c.uw) parentKey[c.name] = ck(c); });
+    const kids = {};
+    rows.forEach((c) => {
+      const pk = (c.turn && c.peer) ? parentKey[c.peer] : null;
+      if (pk) (kids[pk] = kids[pk] || []).push(c);
+    });
+    const paired = new Set();
+    Object.keys(kids).forEach((k) => kids[k].forEach((c) => paired.add(ck(c))));
+    const out = [];
+    rows.forEach((c) => {
+      const k = ck(c);
+      if (paired.has(k)) return;
+      const ch = kids[k], isOpen = !!ch && !turnSet().has(k);
+      out.push({ c, hasChild: !!ch, open: isOpen });
+      if (isOpen) ch.forEach((x) => out.push({ c: x, child: true }));
+    });
+    return out;
+  }
+  const pairChevron = (name, isOpen) => h("button", {
+    class: "pairchev", title: isOpen ? "Скрыть TURN-клиента" : "Показать TURN-клиента", "aria-label": "TURN-клиент",
+    style: "border:0;background:none;padding:0 4px;cursor:pointer;color:inherit;display:inline-flex;align-items:center;vertical-align:middle",
+    onclick: (ev) => { ev.stopPropagation(); turnToggle(name); } },
+    h("span", { style: "display:inline-flex" + (isOpen ? ";transform:rotate(90deg)" : "") }, icon("chevron-right")));
+  // Дорисовка поверх готового списка: отступ у TURN-строки и стрелка у её клиента awg0
+  function decorate(items) {
+    const kids = new Set(), parents = {};
+    items.forEach((x) => { if (x.child) kids.add(ck(x.c)); else if (x.hasChild) parents[ck(x.c)] = x.open; });
+    list.querySelectorAll("[data-key]").forEach((el) => {
+      const n = el.dataset.key;
+      if (kids.has(n)) {
+        if (el.tagName === "TR") {
+          const b = el.querySelector(".who b");
+          if (b) b.textContent = "↳ " + b.textContent;
+          if (el.firstElementChild) el.firstElementChild.style.paddingLeft = "22px";
+          el.style.background = "rgba(127,127,127,.07)";
+        } else {
+          el.style.marginLeft = "22px";
+          el.style.borderLeft = "2px solid var(--acc, #6b7cff)";
+          el.style.paddingLeft = "10px";
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(parents, n)) {
+        const host = el.querySelector(".name") || el.querySelector(".kc-n") || el.querySelector(".title") || el.querySelector(".who b");
+        const b = pairChevron(n, parents[n]);
+        if (host && host.parentNode) { b.style.marginLeft = "6px"; host.parentNode.insertBefore(b, host.nextSibling); }
+        else el.insertBefore(b, el.firstChild);
+      }
+    });
+  }
   const mark = (c) => h("div", { class: "check" + (S.select.has(c.name) ? " on" : "") }, S.select.has(c.name) ? icon("check") : null);
+  // Те же три действия, что у awg0-клиентов, но для TURN-клиента
+  const turnActs = (enc) => [act("qr-code", "Конфиг и QR", () => go(`/turnc/${enc}/qr`)),
+    act("square-pen", "Изменить", () => go(`/turnc/${enc}`)),
+    act("trash-2", "Удалить", (b) => turnDelete(b, decodeURIComponent(enc)), "bad")];
+  // Пользователь wdtt/csqtt: те же три действия, что у клиентов (ссылка/QR, правка, удаление)
+  const uwActs = (c) => [act("qr-code", "Ссылка и QR", () => go(`/turnu/${c.uw}/${encodeURIComponent(c.pass)}/qr`)),
+    act("square-pen", "Изменить", () => go(`/turnu/${c.uw}/${encodeURIComponent(c.pass)}`)),
+    act("trash-2", "Удалить", (b) => quickAsk(b, `Удалить пользователя ${c.pass}?`, "Удалён",
+      ["turn", "user-del", c.uw, c.pass], render), "bad")];
   function card(c) {
     const enc = encodeURIComponent(c.name);
+    const meta = c.uw ? [tag(kindOf(c), "accent", "network")]
+      : c.turn ? [tag(kindOf(c), "accent", "network")] : clientTags(c);
+    const first = c.uw ? "пароль " + c.pass : c.ip;
     return ecard({ state: clientState(c), cls: S.select && S.select.has(c.name) ? "sel" : "", name: c.name,
-      attrs: { "data-name": c.name }, onopen: () => open(c), right: S.select ? mark(c) : statusPill(c),
-      meta: clientTags(c), lines: [`${c.ip} · ↓ ${fmtBytes(c.rx)} · ↑ ${fmtBytes(c.tx)}` + (c.today ? ` · сегодня ${fmtBytes(c.today)}` : "")],
+      attrs: { "data-name": c.name, "data-key": ck(c) }, onopen: () => open(c), right: S.select ? mark(c) : statusPill(c),
+      meta,
+      lines: [first + " · ↓ " + fmtBytes(c.rx) + " · ↑ " + fmtBytes(c.tx) + (c.today ? " · сегодня " + fmtBytes(c.today) : "")],
       note: c.note,
-      acts: S.select ? null : [act("qr-code", "QR", () => go(`/client/${enc}/qr`)),
+      acts: S.select ? null : c.uw ? uwActs(c) : c.turn ? turnActs(enc) : [act("qr-code", "QR", () => go(`/client/${enc}/qr`)),
         act("square-pen", "Изменить", () => go(`/client/${enc}`)),
         act("trash-2", "Удалить", (b) => removeClients(b, [c.name], render), "bad")] });
   }
@@ -3540,10 +3655,10 @@ const CLIENTS_RE = route(/^\/clients$/, async (ctx) => {
       onclick: (ev) => { ev.stopPropagation(); fn(ev.currentTarget); } }, icon(ic));
     const left = c.expires ? c.expires - Date.now() / 1000 : 0;
     const expActive = expLive(c);
-    return h("tr", { class: sel ? "sel" : null, "data-name": c.name, onclick: () => open(c) },
+    return h("tr", { class: sel ? "sel" : null, "data-name": c.name, "data-key": ck(c), onclick: () => open(c) },
       S.select ? h("td", {}, mark(c)) : null,
       h("td", {}, h("div", { class: "who" }, ava(c), h("div", { style: "min-width:0" }, h("b", {}, c.name, c.mon ? " 🔔" : ""),
-        h("span", { class: "note" }, [c.ip, c.note].filter(Boolean).join(" · ")),
+        h("span", { class: "note" }, [c.ip, kindOf(c) || c.note].filter(Boolean).join(" · ")),
         badMetaText(c) ? h("span", { class: "note", style: "color:var(--red)" }, "⚠ " + badMetaText(c)) : null))),
       h("td", {}, statusPill(c)),
       h("td", { class: "num" }, c.today != null ? `${fmtBytes(c.today)} сегодня` : "—", h("br"),
@@ -3553,9 +3668,9 @@ const CLIENTS_RE = route(/^\/clients$/, async (ctx) => {
         expActive ? expShort(c.expires) : badMeta(c, "expires") ? "метка повреждена" : c.expires ? "истёк" : "∞"),
       h("td", {}, routeChip(c, mdl), c.mimicry && c.mimicry !== "none" ? h("div", { class: "muted small mono" }, c.mimicry) : null),
       h("td", {}, S.select ? null : h("div", { class: "ops" },
-        op("qr-code", "Конфиг и QR", () => go(`/client/${enc}/qr`)),
-        op("square-pen", "Изменить", () => go(`/client/${enc}`)),
-        op("trash-2", "Удалить", (b) => removeClients(b, [c.name], render), "bad"))));
+        c.uw ? op("qr-code", "Ссылка и QR", () => go(`/turnu/${c.uw}/${encodeURIComponent(c.pass)}/qr`)) : c.turn ? op("qr-code", "Конфиг и QR", () => go(`/turnc/${enc}/qr`)) : op("qr-code", "Конфиг и QR", () => go(`/client/${enc}/qr`)),
+        c.uw ? op("square-pen", "Изменить", () => go(`/turnu/${c.uw}/${encodeURIComponent(c.pass)}`)) : c.turn ? op("square-pen", "Изменить", () => go(`/turnc/${enc}`)) : op("square-pen", "Изменить", () => go(`/client/${enc}`)),
+        c.uw ? op("trash-2", "Удалить", (b) => quickAsk(b, `Удалить пользователя ${c.pass}?`, "Удалён", ["turn", "user-del", c.uw, c.pass], render), "bad") : c.turn ? op("trash-2", "Удалить", (b) => turnDelete(b, c.name), "bad") : op("trash-2", "Удалить", (b) => removeClients(b, [c.name], render), "bad"))));
   }
   const table = (rows) => {
     const mdl = exitsModel(D().rows, D().route);
@@ -3565,21 +3680,56 @@ const CLIENTS_RE = route(/^\/clients$/, async (ctx) => {
       h("tbody", {}, rows.map((c) => trow(c, mdl))));
   };
   function row(c) {
-    return h("div", { class: "item", "data-name": c.name, onclick: () => open(c) },
+    return h("div", { class: "item", "data-name": c.name, "data-key": ck(c), onclick: () => open(c) },
       S.select ? mark(c) : ava(c),
       h("div", { class: "main" }, h("div", { class: "title" }, c.name + (c.mon ? " 🔔" : "")),
         h("div", { class: "sub" }, [c.ip, seen(c), expLive(c) ? "⏳ " + expShort(c.expires) : null, c.note].filter(Boolean).join(" · "))),
       h("div", { class: "side" }, "↓" + fmtBytes(c.rx), h("br"), "↑" + fmtBytes(c.tx)));
   }
   function exportBtn() {
-    return h("button", { disabled: !D().rows.length || null, onclick: (ev) => busy(ev.currentTarget, async () => {
-      await deliver({ what: "export" }, "Архив всех конфигов — в чате с ботом");
+    const uw = S.transport === "wdtt" || S.transport === "csqtt";
+    const rows = trows();
+    return h("button", { disabled: !rows.length || null, onclick: (ev) => busy(ev.currentTarget, async () => {
+      if (!uw) { await deliver({ what: "export" }, "Архив всех конфигов — в чате с ботом"); return; }
+      const v = S.transport;
+      const text = rows.map((c) => `${v}\t${c.pass}\t${c.name}\t${c.expires ? new Date(c.expires * 1000).toISOString().slice(0, 10) : ""}`).join("\n") + "\n";
+      copy(text); haptic();
+      if (WEB) {
+        const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/plain" })), download: `turn-${v}-users.txt` });
+        document.body.append(a); a.click(); a.remove();
+        toast("Файл пользователей скачан");
+      } else toast("Список пользователей скопирован");
     }) }, icon("download"), "Экспорт");
   }
   function createBtn(label = "Новый клиент") {
     return h("button", { class: "btn-primary", onclick: async () => {
-      const v = await sheet("Новые клиенты", [{ label: "➕ Один клиент", value: "/add" }, { label: "👥 Несколько сразу", value: "/bulk" }]);
-      if (v) go(v);
+      const srv = await sheet("Где создаём клиента?", [
+        { label: "🖥 AWG", value: "awg" },
+        { label: "📡 TURN SRTP", value: "srtp" },
+        { label: "📡 TURN WDTT", value: "wdtt" },
+        { label: "📡 TURN csqtt", value: "csqtt" }]);
+      if (!srv) return;
+      if (srv === "awg") {
+        const v = await sheet("Новые клиенты", [{ label: "➕ Один клиент", value: "/add" }, { label: "👥 Несколько сразу", value: "/bulk" }]);
+        if (v) go(v);
+        return;
+      }
+      const name = await inputSheet(srv === "srtp" ? "Имя TURN SRTP-клиента" : "Имя пользователя TURN " + srv.toUpperCase(),
+        { placeholder: "латиница, цифры, _ и -" });
+      if (!name) return;
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(name)) return fail(new Error("Имя: латиница, цифры, _ и -"));
+      if (srv === "srtp") {
+        const r1 = await callR(["turn", "wg", "add", name]);
+        if (!r1 || !r1.ok) return fail(new Error((r1 && r1.error) || "Не создан"));
+        const vk = await inputSheet("Ссылка на звонок VK (для SRTP-ссылки)", { placeholder: "https://vk.ru/call/join/…" });
+        if (vk && /^https?:\/\//.test(vk)) { await callR(["turn", "wg", "link", "srtp", name, vk]); toast("Клиент создан, ссылка готова"); }
+        else toast("Клиент создан — ссылку можно сделать в карточке");
+        haptic(); S.transport = "turn"; setPref("xport", "turn"); render();
+        return;
+      }
+      const r = await callR(["turn", "user-add", srv, name, "0"]);
+      if (!r || !r.ok) return fail(new Error((r && r.error) || "Не создано"));
+      haptic(); toast("Пользователь создан"); S.transport = srv; setPref("xport", srv); render();
     } }, icon("plus"), label);
   }
   const sortFlip = () => {
@@ -3615,29 +3765,30 @@ const CLIENTS_RE = route(/^\/clients$/, async (ctx) => {
         : h("div", { class: "kc-mini", role: "button", title: "График", "aria-label": "График трафика " + c.name,
           onclick: (ev) => { ev.stopPropagation(); chart(); } }, areaSvg(days, 120, 30), h("b", {}, "сегодня " + fmtBytes(c.today || 0)));
     return kcard({ view: v, state: clientState(c), cls: sel ? "sel" : "", name: c.name, iface: c.ip,
-      attrs: { "data-name": c.name }, onopen: () => open(c), right: S.select ? mark(c) : kstatus(c),
-      chips: [c.mimicry && c.mimicry !== "none" ? kchip(c.mimicry, "acc", "drama") : kchip("без I1-I5"),
+      attrs: { "data-name": c.name, "data-key": ck(c) }, onopen: () => open(c), right: S.select ? mark(c) : kstatus(c),
+      chips: [(c.uw || c.turn) ? kchip(kindOf(c), "acc", "network")
+        : (c.mimicry && c.mimicry !== "none" ? kchip(c.mimicry, "acc", "drama") : kchip("без I1-I5")),
         expLive(c) ? kchip(expShort(c.expires), left < 3 * 86400 ? "warn" : "", "hourglass") : null,
         c.limit ? kchip(`лимит ${pct}%`, c.used >= c.limit * 0.9 ? "warn" : "", "gauge") : null,
         badMetaText(c) ? kchip(badMetaText(c), "bad", "triangle-alert") : null,
-        kroute(c), c.mon ? kchip("мониторинг", "", "bell") : null],
+        c.uw ? null : kroute(c), c.mon ? kchip("мониторинг", "", "bell") : null],
       kv: [["Рукопожатие", c.handshake ? fmtDur(c.ago) + " назад" : "не было"], ["Сегодня", fmtBytes(c.today || 0)],
         ["Срок", expLive(c) && left > 0 ? "ещё " + expShort(c.expires) : badMeta(c, "expires") ? "метка повреждена" : c.expires ? "истёк" : "бессрочно"],
         c.limit ? ["Лимит", `${pct}% · ${fmtBytes(c.used)} из ${fmtBytes(c.limit)}`] : null,
         v === "grid" ? ["Принято", "↓ " + fmtBytes(c.rx)] : null, v === "grid" ? ["Отдано", "↑ " + fmtBytes(c.tx)] : null,
         c.note ? ["Заметка", c.note] : null],
       extra: graph,
-      acts: S.select ? null : [act("qr-code", "QR", () => go(`/client/${enc}/qr`)),
+      acts: S.select ? null : c.uw ? uwActs(c) : c.turn ? turnActs(enc) : [act("qr-code", "QR", () => go(`/client/${enc}/qr`)),
         act("square-pen", "Изменить", () => go(`/client/${enc}`)),
         act("trash-2", "Удалить", (b) => removeClients(b, [c.name], render), "bad")] });
   }
   function drawK() {
-    const d = D(), rows = visible(), n = d.rows.length, on = count("online");
-    const rx = d.rows.reduce((a, c) => a + (c.rx || 0), 0), tx = d.rows.reduce((a, c) => a + (c.tx || 0), 0);
-    const today = d.rows.reduce((a, c) => a + (c.today || 0), 0);
-    const lead = d.rows.filter((c) => c.today).sort((a, b) => b.today - a.today)[0];
+    const d = D(), rows = visible(), all = allRows(), n = all.length, on = count("online");
+    const rx = all.reduce((a, c) => a + (c.rx || 0), 0), tx = all.reduce((a, c) => a + (c.tx || 0), 0);
+    const today = all.reduce((a, c) => a + (c.today || 0), 0);
+    const lead = all.filter((c) => c.today).sort((a, b) => b.today - a.today)[0];
     headBox.replaceChildren(khead("Клиенты"));
-    tabs.replaceChildren(ktabs(FILTERS.map(([k, label]) => [k, label, count(k)]), S.filter, (k) => { S.filter = k; draw(); }),
+    tabs.replaceChildren(tpBar(), ktabs(FILTERS.map(([k, label]) => [k, label, count(k)]), S.filter, (k) => { S.filter = k; draw(); }),
       kline(`${n} ${plural(n, "конфиг", "конфига", "конфигов")} · ${on} в сети` + (count("blocked") ? ` · ${count("blocked")} заблок.` : ""),
         ktbtn(S.sort === "name" ? "arrow-down-a-z" : "activity", "Сортировка: " + (S.sort === "name" ? "по имени" : "по активности"), sortFlip),
         ktbtn("list-checks", "Выбрать несколько", () => { S.select = S.select ? null : new Set(); draw(); }, !!S.select)));
@@ -3649,21 +3800,23 @@ const CLIENTS_RE = route(/^\/clients$/, async (ctx) => {
         : [fmtBytes(rx + tx), "С запуска awg0", rxtx(rx, tx)],
       [lead ? lead.name : "—", "Лидер", lead ? fmtBytes(lead.today) + " сегодня" : "за сегодня"]]));
     const noSrv = S.status && S.status.server && S.status.server.exists === false;
-    const empty = h("div", { class: "kempty" }, d.rows.length ? "Никого не нашлось"
+    const empty = h("div", { class: "kempty" }, all.length ? "Никого не нашлось"
       : noSrv ? ["Сервер ещё не создан — ", linkTo("создать сервер", "/server/create")] : "Клиентов пока нет — создай первого");
     list.className = S.view === "table" ? "tscroll" : "klist";
-    list.replaceChildren(...(!rows.length ? [empty] : S.view === "table" ? [table(rows)] : rows.map(kclient)));
+    const items = ordered(rows);
+    list.replaceChildren(...(!rows.length ? [empty] : S.view === "table" ? [table(items.map((x) => x.c))] : items.map((x) => kclient(x.c))));
+    decorate(items);
     drawSel(rows);
   }
   function draw() {
     if (kskin) return drawK();
-    const d = D(), rows = visible();
-    const today = d.rows.reduce((a, c) => a + (c.today || 0), 0), n = d.rows.length;
+    const d = D(), rows = visible(), all = allRows();
+    const today = all.reduce((a, c) => a + (c.today || 0), 0), n = all.length;
     const net = S.status && S.status.server && S.status.server.net;
     headBox.replaceChildren(head(net ? `awg0 · ${net}` : "awg0", "Клиенты",
       `${n} ${plural(n, "конфиг", "конфига", "конфигов")} · ${count("online")} в сети` + (count("blocked") ? ` · ${count("blocked")} заблокировано` : "")
       + ` · сегодня ${fmtBytes(today)}`, [exportBtn(), createBtn()]));
-    tabs.replaceChildren(tabsBar(FILTERS.map(([k, label]) => [k, label, count(k)]), S.filter, (k) => { S.filter = k; draw(); }));
+    tabs.replaceChildren(tpBar(), tabsBar(FILTERS.map(([k, label]) => [k, label, count(k)]), S.filter, (k) => { S.filter = k; draw(); }));
     const views = wide ? [["table", "list", "Таблица"], ["cards", "layout-grid", "Карточки"]]
       : [["cards", "layout-list", "Карточки"], ["list", "list", "Список"]];
     while (toolbar.children.length > 1) toolbar.lastChild.remove();       // всё, кроме поиска
@@ -3678,17 +3831,21 @@ const CLIENTS_RE = route(/^\/clients$/, async (ctx) => {
       h("button", { class: S.select ? "btn-primary" : null, onclick: () => { S.select = S.select ? null : new Set(); draw(); } },
         icon("list-checks"), "Выбрать"));
     const noSrv = S.status && S.status.server && S.status.server.exists === false;
-    const empty = h("div", { class: "card empty" }, d.rows.length ? "Никого не нашлось"
+    const empty = h("div", { class: "card empty" }, all.length ? "Никого не нашлось"
       : noSrv ? ["Сервер ещё не создан — ", linkTo("создать сервер", "/server/create")] : "Клиентов пока нет — создай первого");
     list.className = S.view === "cards" ? "clist" : S.view === "table" ? "tscroll" : "";
-    list.replaceChildren(...(!rows.length ? [empty] : S.view === "table" ? [table(rows)] : S.view === "list"
-      ? [h("div", { class: "card list" }, rows.map(row))] : rows.map(card)));
+    const items = ordered(rows);
+    list.replaceChildren(...(!rows.length ? [empty] : S.view === "table" ? [table(items.map((x) => x.c))] : S.view === "list"
+      ? [h("div", { class: "card list" }, items.map((x) => row(x.c)))] : items.map((x) => card(x.c))));
+    decorate(items);
     drawSel(rows);
   }
   function drawSel(rows) {
-    // Строка, чья карточка открыта справа, — подсвечена
-    const cur = (curPath().match(/^\/client\/([^/]+)/) || [])[1];
-    if (cur) list.querySelectorAll("[data-name]").forEach((el) => el.classList.toggle("cur", el.dataset.name === decodeURIComponent(cur)));
+    // Строка, чья карточка открыта справа, — подсвечена (по ключу: имена могут совпадать)
+    const cp = curPath(), mu2 = cp.match(/^\/turnu\/(wdtt|csqtt)\/([^/]+)/);
+    const cur = mu2 ? (mu2[1] + ":" + decodeURIComponent(mu2[2]))
+      : decodeURIComponent((cp.match(/^\/(?:client|turnc)\/([^/]+)/) || [])[1] || "");
+    if (cur) list.querySelectorAll("[data-key]").forEach((el) => el.classList.toggle("cur", el.dataset.key === cur));
     const picked = S.select ? rows.filter((c) => S.select.has(c.name)).map((c) => c.name) : [];
     if (S.select) {
       bar.style.display = "";
@@ -4789,7 +4946,7 @@ route(/^\/server\/entries\/([^/]+)\/clients$/, async (ctx, key) => {
   const sel = new Set();
   const list = h("div"), bar = h("div", { class: "bar" });
   function draw() {
-    list.replaceChildren(...rows.map((c) => ecard({ cls: sel.has(c.name) ? "sel" : "", name: c.name, attrs: { "data-name": c.name },
+    list.replaceChildren(...rows.map((c) => ecard({ cls: sel.has(c.name) ? "sel" : "", name: c.name, attrs: { "data-name": c.name, "data-key": ck(c) },
       onopen: () => { sel.has(c.name) ? sel.delete(c.name) : sel.add(c.name); draw(); },
       right: h("div", { class: "check" + (sel.has(c.name) ? " on" : "") }, sel.has(c.name) ? icon("check") : null),
       meta: [(c.entry || "") === ename ? tag("уже здесь", "accent", "map-pin") : tag(c.entry ? "вход " + c.entry : "напрямую")],
@@ -6689,7 +6846,7 @@ route(/^\/wgobf$/, async (ctx) => {
     btn("➕ Добавить клиента", () => go("/wgobf/add"), "btn-primary btn-block"),
     h("div", { style: "margin-top:10px" }, rows.length ? rows.map((c) => {
       const enc = encodeURIComponent(c.name);
-      return ecard({ state: wgobfOnline(c) ? "on" : "", name: c.name, attrs: { "data-name": c.name },
+      return ecard({ state: wgobfOnline(c) ? "on" : "", name: c.name, attrs: { "data-name": c.name, "data-key": ck(c) },
         onopen: () => go(`/wgobf/client/${enc}`), right: wgobfSeen(c),
         lines: [c.ip + (c.rx || c.tx ? ` · ↓ ${fmtBytes(c.rx)} ↑ ${fmtBytes(c.tx)}` : "")
           + (c.preset && c.preset !== "main" ? " · профиль " + c.preset : "")
@@ -7205,13 +7362,624 @@ const LOGS = { manager: "awg2 — действия", install: "Компонен�
   "xray-routing": "Маршруты Xray", tun2socks: "tun2socks", exits: "Exit-ноды", cascade: "Каскад", dns: "dnscrypt-proxy",
   "dns-health": "DNS health-check", wgobf: "WG + обфускатор", bot: "Telegram-бот", antiscan: "Антисканер",
   vkblock: "VK и Max мимо VPN", rublock: "РФ мимо VPN", rudirect: "РФ напрямую", tunfail: "Если туннель упал",
-  egress: "Адрес выхода" };
+  "turn-srtp": "TURN anton48 SRTP", "turn-wdtt": "TURN WDTT", "turn-csqtt": "TURN csqtt", egress: "Адрес выхода" };
 
 route(/^\/log\/([a-z0-9-]+)$/, async (ctx, name) => {
   const r = await callR(["log", name, "150"]);
   const pre = h("pre", { style: "max-height:calc(70vh / var(--z, 1))" }, (r.log || "").trim() || "пусто");
   ctx.put(title("📜 " + (LOGS[name] || name)), pre, btn("🔄 Обновить", () => render(), "btn-block"));
   pre.scrollTop = pre.scrollHeight;
+});
+
+// ── TURN-транспорт: проброс через TURN-релеи (VK) ─────────
+const TURN_CLIENTS = [
+  ["Android — csqtt (amurcanov)", "https://github.com/amurcanov/csqtt", "csqtt",
+    "приложение csqtt; сервер — IP:порт профиля csqtt"],
+  ["iOS — VK TURN Proxy (anton48)", "https://github.com/anton48/vk-turn-proxy-ios", "srtp",
+    "быстрый режим SRTP — профиль srtp"],
+  ["WDTT — proxy-turn-vk-android (amurcanov)", "https://github.com/amurcanov/proxy-turn-vk-android", "wdtt",
+    "iOS SRTP-WRAP-A — профиль wdtt"],
+];
+// Режимы вариантов TURN (для чипов) — как в _turn_modes на сервере
+const TURN_MODES = {
+  srtp: [["srtp", "SRTP"]],
+};
+route(/^\/turn$/, async (ctx) => {
+  const d = (await call("turn", "status")) || {};
+  const w = (await call("turn", "wg", "status")) || {};
+  const state = (k) => {
+    const inst = !!d[k + "_installed"], en = !!d[k + "_enabled"], act = !!d[k + "_active"], lis = !!d[k + "_listening"];
+    if (!inst) return h("span", { class: "muted" }, "○ не установлен");
+    if (!en) return h("span", { class: "muted" }, "○ выключен");
+    if (act && lis) return h("span", { class: "ok" }, "● работает");
+    if (act) return h("span", { class: "warn" }, "▲ служба запущена, порт не слушается");
+    return h("span", { class: "warn" }, "▲ включён, служба не работает");
+  };
+  function card(k) {
+    const inst = !!d[k + "_installed"], en = !!d[k + "_enabled"], port = d[k + "_port"] || "";
+    const modes = TURN_MODES[k] || [];
+    const pin = h("input", { value: String(port), inputmode: "numeric", autocomplete: "off", "aria-label": "UDP-порт" });
+    const save = btn("💾 Порт", (b) => {
+      const v = pin.value.trim();
+      if (!/^[0-9]{2,5}$/.test(v) || +v < 1 || +v > 65535) return fail(new Error("Порт: 1-65535"));
+      return quick(b, "Порт обновлён", ["turn", "port", k, v]);
+    });
+    save.style.flex = "none"; save.style.whiteSpace = "nowrap";
+    // Блок настроек под вариант: пароль (wdtt/csqtt)
+    let keys = null;
+    if (k === "wdtt" || k === "csqtt") {
+      const cur = k === "wdtt" ? d.wdtt_pass : d.csqtt_pass;
+      const pw = h("input", { value: cur || "", placeholder: k === "wdtt" ? "главный пароль туннеля" : "пароль клиента",
+        autocapitalize: "off", autocomplete: "off", "aria-label": "Пароль" });
+      keys = h("div", { class: "card", style: "margin-top:8px" },
+        kv("Пароль", cur ? h("span", { class: "mono wrap" }, cur) : h("span", { class: "muted" }, "не задан")),
+        h("div", { class: "small muted" }, k === "wdtt"
+          ? "WDTT-сервер сам поднимает WireGuard — «Куда» и порт WG не используются."
+          : "csqtt-сервер без WireGuard — «Куда» и порт WG не используются."),
+        h("div", { class: "row", style: "gap:8px;margin-top:8px" }, pw,
+          btn("💾 Пароль", (b) => quick(b, "Пароль сохранён", ["turn", "setkey", k, pw.value.trim()]))));
+    }
+    return h("div", { class: "card", "data-name": "turn-" + k },
+      kv("Вариант", d[k + "_label"] || k),
+      kv("Тип", d[k + "_type"] || ""),
+      kv("Статус", state(k)),
+      en ? kv("Слушает", d[k + "_target"] || ("UDP " + port)) : null,
+      kv("Бинарь", inst ? (d[k + "_date"] || "установлен") : "не установлен"),
+      inst ? h("div", { class: "small muted mono wrap" }, d[k + "_bin"]) : null,
+      modes.length ? h("div", { class: "chips rchips", style: "margin-top:8px" },
+        modes.map(([v, l]) => {
+          const cur = (d[k + "_mode"] || "") === v;
+          return h("button", { class: cur ? "on" : null, "data-v": v,
+            onclick: (ev) => (cur ? null : quick(ev.currentTarget, "Режим: " + l, ["turn", "mode", k, v])) }, l);
+        })) : null,
+      keys,
+      h("div", { class: "row", style: "gap:8px;margin-top:8px" }, pin, save),
+      (k !== "wdtt" && k !== "csqtt") ? (() => {
+        const bi = h("input", { value: d[k + "_backend"] || "", inputmode: "numeric",
+          placeholder: "по умолчанию " + (d.awg_port || ""), "aria-label": "Порт WireGuard-назначения" });
+        const sv = btn("💾 Куда", (x) => {
+          const v = bi.value.trim();
+          if (v && !/^[0-9]{2,5}$/.test(v)) return fail(new Error("Порт: 1-65535"));
+          return quick(x, "Назначение обновлено", ["turn", "backend", k, v || "auto"]);
+        });
+        sv.style.flex = "none"; sv.style.whiteSpace = "nowrap";
+        return h("div", { class: "row", style: "gap:8px;margin-top:8px" }, bi, sv);
+      })() : null,
+      (k !== "wdtt" && k !== "csqtt") ? h("div", { class: "small muted" }, "«Куда» — порт WireGuard на сервере (по умолчанию awg0: "
+        + (d.awg_port || "?") + "). TURN-серверу нужен обычный WireGuard: AmneziaWG-параметры он игнорирует.") : null,
+      h("div", { class: "actions", style: "margin-top:8px" },
+        !inst ? btn("⬇️ Установить", async () => {
+          const dflt = String(d[k + "_port"] || "");
+          const p = await inputSheet("Порт UDP для TURN " + k.toUpperCase() + (dflt ? " (по умолчанию " + dflt + ")" : ""), { value: dflt, inputmode: "numeric" });
+          if (p === null) return;
+          const port = /^[0-9]{2,5}$/.test(p) ? p : dflt;
+          if (k === "srtp") {
+            const wgd = String(w.port || 51821);
+            const wp = await inputSheet("Порт обычного WG для TURN (по умолчанию " + wgd + ")", { value: wgd, inputmode: "numeric" });
+            if (wp === null) return;
+            await callR(["turn", "wg", "up", /^[0-9]{2,5}$/.test(wp) ? wp : wgd]);
+          }
+          await runJob(ctx, "TURN " + k, ["turn", "install", k]);
+          await callR(["turn", "on", k, port]);
+          render();
+        }, "btn-primary")
+          : (!en ? btn("▶️ Включить", async () => {
+              const dflt = String(d[k + "_port"] || "");
+              const p = await inputSheet("Порт UDP для TURN " + k.toUpperCase() + (dflt ? " (по умолчанию " + dflt + ")" : ""), { value: dflt, inputmode: "numeric" });
+              if (p === null) return;
+              await callR(["turn", "on", k, /^[0-9]{2,5}$/.test(p) ? p : dflt]);
+              render();
+            }, "btn-primary")
+            : btn("⏹ Выключить", (b) => quickAsk(b, `Выключить TURN ${k}? Служба остановится, порт закроется.`,
+                "TURN выключен", ["turn", "off", k]), "btn-danger")),
+        en ? btn("🔄 Перезапустить", (b) => quick(b, "Перезапущено", ["turn", "restart", k])) : null,
+        inst ? btn("♻️ Переустановить", () => runJob(ctx, "TURN " + k, ["turn", "install", k])) : null,
+        btn("📜 Журнал", () => go("/log/turn-" + k)),
+        (k === "wdtt" || k === "csqtt") ? btn("👥 Пользователи", () => { S.transport = k; setPref("xport", k); go("/clients"); }) : null,
+        k === "srtp" ? btn("👥 Пользователи", () => { S.transport = "turn"; setPref("xport", "turn"); go("/clients"); }) : null,
+        inst ? btn("🗑 Удалить полностью", async (b) => {
+          if (await confirmTg(`Удалить TURN ${k} полностью: служба, бинарь, настройки и пользователи?`))
+            return quick(b, "TURN " + k + " удалён", ["turn", "remove-variant", k]);
+        }) : null));
+  }
+  ctx.put(title("📡 TURN-транспорт"),
+    hint("Клиент идёт не к серверу напрямую, а через публичный TURN-релей (VK звонки и др.), и уже оттуда трафик приходит "
+      + "на сервер. Помогает там, где разрешены только медиа-сервисы, а прямой доступ закрыт. Внутри — WireGuard."),
+    hint("Кого из клиентов подключать, здесь выбирать не нужно: релей льёт на порт WireGuard, а конкретный клиент определяется "
+      + "своими ключами в приложении. Штатному AWG-клиенту нужен TURN-клиент (приложение) — сервер даёт только серверную часть."),
+    h("div", { class: "card", "data-name": "turn-wg" },
+      kv("Обычный WG для TURN", w.up ? h("span", { class: "ok" }, "● работает, UDP " + w.port)
+        : w.on ? h("span", { class: "warn" }, "▲ включён, интерфейс не поднят")
+          : h("span", { class: "muted" }, w.installed ? "○ выключен" : "○ не настроен")),
+      kv("Клиентов", String((w.clients || []).length)),
+      h("div", { class: "small muted" }, "TURN-серверу нужен обычный WireGuard (AmneziaWG-параметры он игнорирует). "
+        + "TURN-профили льют сюда, awg0 остаётся прямым клиентам."),
+      h("div", { class: "actions", style: "margin-top:8px" },
+        (!w.installed || !w.up) ? btn("▶️ Установить / включить", (b) => quick(b, "Обычный WG поднят", ["turn", "wg", "up", String(w.port || "")]), "btn-primary")
+          : btn("⏹ Выключить", (b) => quickAsk(b, "Выключить обычный WG? Клиенты TURN SRTP отвалятся.", "Выключен", ["turn", "wg", "down"]), "btn-danger"),
+        w.up ? btn("🔄 Перезапустить", (b) => quick(b, "Перезапущено", ["turn", "wg", "up", String(w.port || "")])) : null,
+        (w.installed || w.on) ? btn("🗑 Удалить WG", (b) => quickAsk(b, "Удалить обычный WG для TURN (wgturn0): служба, конфиг, клиенты и настройки?", "Удалён", ["turn", "wg", "remove"])) : null,
+        btn("🧱 Клиенты WG", () => go("/turn/wg")))),
+    h("h2", {}, "Варианты серверов"),
+    ...(d.variants || "srtp wdtt csqtt").split(" ").filter(Boolean).map(card),
+    h("h2", {}, "🚀 Клиенты"),
+    h("div", { class: "card list" }, TURN_CLIENTS.map(([name, url, prof, sub]) => h("div", { class: "item", onclick: () => openUrl(url) },
+      h("div", { class: "main" }, h("div", { class: "title" }, name),
+        h("div", { class: "sub" }, sub + (prof && d[prof + "_port"] ? " · порт " + d[prof + "_port"] : ""))),
+      h("div", { class: "side" }, icon("external-link"))))),
+    hint("Варианты: SRTP (srtp — iOS), SRTP-WRAP-A (wdtt), csqtt (Android). Только для учебных/исследовательских целей. "
+      + "VK шейпит ~5 Мбит/с на один TURN-поток: скорость берётся числом потоков в клиенте. "
+      + "Это не VPN: WireGuard поднимает клиент, TURN — только транспорт."),
+    hint("⚠️ csqtt — строго некоммерческий проект: коммерческое использование запрещено. "
+      + "Это исследовательский инструмент без цели извлечения выгоды; лицензия на коммерческое использование — "
+      + "у автора проекта (github.com/amurcanov/csqtt)."),
+    !d.public_ip ? hint("Публичный IP не определён — проверь, что к серверу открыт UDP-порт профиля.") : null);
+});
+
+route(/^\/turn\/stats\/(srtp)$/, async (ctx, p) => {
+  const txt = await call("turn", "stats", p);
+  const pre = h("pre", { style: "max-height:70vh" }, String(txt || "").trim() || "пусто");
+  ctx.put(title("📊 TURN статистика · " + p), pre, btn("🔄 Обновить", () => render(), "btn-block"));
+  pre.scrollTop = pre.scrollHeight;
+});
+
+// Пользователи wdtt/csqtt теперь живут в разделе «Клиенты» (чипсы транспорта)
+route(/^\/turn\/users\/(wdtt|csqtt)$/, (ctx, v) => { S.transport = v; setPref("xport", v); replace("/clients"); });
+
+// Карточка пользователя wdtt/csqtt: настройки, срок, трафик и ссылки (iOS + native csqtt)
+// Карточка пользователя wdtt/csqtt — как у клиента awg: данные и действия; ссылки — на /qr
+route(/^\/turnu\/(wdtt|csqtt)\/([A-Za-z0-9_-]+)$/, async (ctx, v, pass) => {
+  const label = v === "wdtt" ? "TURN WDTT" : "TURN csqtt";
+  const users = await loadTurnUsers(v);
+  const u = users.find((x) => String(x.password) === pass);
+  if (!u) return ctx.put(h("div", { class: "empty" }, `Пользователя ${pass} нет`),
+    h("button", { class: "btn-block", onclick: () => replace("/clients") }, "К списку"));
+  const reload = () => replace(`/turnu/${v}/${encodeURIComponent(pass)}`);
+  const rk = (S.clients && S.clients.route) || {};
+  const routeText = rk.kind === "exits" ? "общий выход (exit-ноды)" : rk.kind === "warp" ? "WARP"
+    : rk.kind === "xray" ? "Xray" : rk.kind === "tun2socks" ? "tun2socks" : "напрямую";
+  const peerNow = u.peer || "";
+  const awgList = ((await call("clients", "list")) || []).map((c) => c.name).filter(Boolean);
+  async function setExpire(b) {
+    const vv = await sheet("Срок действия · " + (u.name || pass), [
+      { label: "♾ Бессрочно", value: "none" }, { label: "⏳ +7 дней", value: "7" },
+      { label: "⏳ +30 дней", value: "30" }, { label: "⏳ +90 дней", value: "90" }]);
+    if (!vv) return;
+    await busy(b, async () => {
+      const r = await callR(["turn", "user-expire", v, pass, vv]);
+      if (!r || !r.ok) return fail(new Error((r && r.error) || "Не удалось"));
+      haptic(); toast("Срок обновлён"); render();
+    });
+  }
+  async function setTraffic(b) {
+    const vv = await sheet("Трафик · " + (u.name || pass), [{ label: "🔄 Сбросить трафик", value: "reset" }]);
+    if (vv !== "reset") return;
+    await busy(b, async () => {
+      const r = await callR(["turn", "user-reset", v, pass]);
+      if (!r || !r.ok) return fail(new Error((r && r.error) || "Не удалось"));
+      haptic(); toast("Трафик сброшен"); render();
+    });
+  }
+  async function setPeer(b) {
+    const opts = [{ label: "— нет пары", value: "-" }].concat(awgList.map((n) => ({ label: "🔗 " + n, value: n })));
+    const vv = await sheet("Пара к клиенту awg0 · " + (u.name || pass), opts);
+    if (!vv) return;
+    await busy(b, async () => {
+      const r = await callR(["turn", "user-peer", v, pass, vv]);
+      if (!r || !r.ok) return fail(new Error((r && r.error) || "Не удалось"));
+      haptic(); toast(vv === "-" ? "Пара снята" : "Пара сохранена"); render();
+    });
+  }
+  ctx.put(ctx.drawer ? null : title("👤 " + (u.name || "—") + " · " + label),
+    h("div", { class: "card rcard" },
+      u.name ? kv("Имя", u.name) : null,
+      kv("Пароль", h("span", { class: "mono wrap" }, pass)),
+      kv("Срок", u.expires ? fmtTime(u.expires) : "без срока"),
+      kv("Состояние", u.disabled ? h("span", { class: "warn" }, "выключен") : h("span", { class: "ok" }, "включён")),
+      kv("Трафик", "↓ " + fmtBytes(u.down || 0) + " · ↑ " + fmtBytes(u.up || 0)),
+      kv("Маршрут", routeText),
+      peerNow ? kv("Пара к awg0", peerNow) : null,
+      u.ip && u.ip !== "—" ? kv("IP", h("span", { class: "mono" }, u.ip)) : null),
+    h("div", { class: "actions", style: "margin-top:8px" },
+      btn(u.disabled ? "▶️ Включить" : "⏸ Выключить", (b) => quick(b, u.disabled ? "Включён" : "Выключен", ["turn", "user-toggle", v, pass, u.disabled ? "on" : "off"], reload)),
+      btn("📅 Срок", (b) => setExpire(b)),
+      btn("🔗 Пара к awg0", (b) => setPeer(b)),
+      btn("🗑 Удалить", (b) => quickAsk(b, `Удалить пользователя ${pass}?`, "Удалён", ["turn", "user-del", v, pass], () => replace("/clients")))),
+    btn("📱 Ссылка и QR", () => go(`/turnu/${v}/${encodeURIComponent(pass)}/qr`), "btn-primary btn-block"),
+    h("button", { class: "btn-block", style: "margin-top:8px", onclick: () => replace("/clients") }, icon("arrow-left"), "К списку"));
+});
+
+// Ссылка-конфиг пользователя wdtt/csqtt: iOS (vkturnproxy) и родная csqtt:// + QR
+route(/^\/turnu\/(wdtt|csqtt)\/([A-Za-z0-9_-]+)\/qr$/, async (ctx, v, pass) => {
+  const label = v === "wdtt" ? "TURN WDTT" : "TURN csqtt";
+  const vk = h("input", { value: "", placeholder: "https://vk.ru/call/join/…", autocapitalize: "off", autocomplete: "off" });
+  const out = h("pre", { class: "small", style: "max-height:30vh" }, "Ссылка появится здесь");
+  const img = h("img", { class: "qr", alt: "QR", style: "display:none;margin-top:8px" });
+  async function qr(t) { try { const q = await post("/api/qr", { text: t }); if (q && q.png) { img.src = "data:image/png;base64," + q.png; img.style.display = ""; } } catch (_) { /* QR не критичен */ } }
+  const iosBtn = btn("Ссылка vkturnproxy", async (b) => busy(b, async () => {
+    if (!vk.value.trim()) return fail(new Error("Вставь ссылку VK"));
+    const r = await callR(["turn", "user-ios", v, pass, vk.value.trim()]);
+    const t = (r && r.log || "").trim();
+    if (!/^vkturnproxy:\/\//.test(t)) return fail(new Error(t || "Не удалось собрать ссылку"));
+    out.textContent = t; copy(t); toast("Ссылка скопирована"); qr(t);
+  }), "btn-primary btn-block");
+  const nativeBtn = v === "csqtt" ? btn("🔗 Родная ссылка csqtt://", async (b) => busy(b, async () => {
+    const r = await callR(["turn", "user-link", v, pass]);
+    const t = ((r && r.data && r.data.link) || (r && r.log) || "").trim();
+    if (!/^csqtt:\/\//.test(t)) return fail(new Error(t || "Ссылка недоступна"));
+    out.textContent = t; copy(t); toast("Ссылка скопирована"); qr(t);
+  }), "btn-block") : null;
+  ctx.put(ctx.drawer ? null : title("📄 " + label + " · " + pass),
+    hint("Ссылка-конфиг для приложения: пароль пользователя вшит в ссылку; настройки WireGuard выдаёт сам TURN-сервер. "
+      + "iOS — vkturnproxy; у csqtt есть и родная csqtt://."),
+    h("label", {}, "VK-ссылка (звонок)"), vk,
+    iosBtn, nativeBtn, img, out,
+    h("button", { class: "btn-block", style: "margin-top:8px", onclick: () => copy(out.textContent) }, icon("copy"), "Скопировать"),
+    h("button", { class: "btn-block", style: "margin-top:8px", onclick: () => go(`/turnu/${v}/${encodeURIComponent(pass)}`) }, icon("arrow-left"), "Назад к пользователю"));
+});
+
+route(/^\/turn\/ulink\/(csqtt)\/([A-Za-z0-9_-]+)$/, async (ctx, v, pass) => {
+  const d = (await call("turn", "user-link", v, pass)) || {};
+  const link = d.link || "";
+  const img = h("img", { class: "qr", alt: "QR", style: "margin-top:8px" });
+  const out = h("pre", { class: "small", style: "max-height:30vh" }, link || "Ссылка недоступна");
+  if (link) { try { const q = await post("/api/qr", { text: link }); if (q && q.png) img.src = "data:image/png;base64," + q.png; } catch (_) { /* QR не критичен */ } }
+  ctx.put(title("🔗 Родная ссылка csqtt"),
+    hint("Ссылка csqtt:// для приложения csqtt (amurcanov). Открой её в приложении или отсканируй QR — "
+      + "она привязана к конкретному пользователю (его пароль)."),
+    img,
+    copyBtn("Скопировать ссылку", link),
+    h("button", { class: "btn-block", style: "margin-top:8px", onclick: () => back() }, icon("arrow-left"), "Назад"),
+    out);
+});
+
+// Общий генератор «Ссылка автоподключения» убран: srtp-ссылку даёт карточка TURN-клиента,
+// wdtt/csqtt — карточка пользователя. Это разделяло сущности (вариант B).
+
+route(/^\/turn\/wg$/, async (ctx) => {
+  const d = (await call("turn", "wg", "status")) || {};
+  const clients = d.clients || [];
+  const pin = h("input", { value: String(d.port || ""), inputmode: "numeric", "aria-label": "Порт" });
+  const name = h("input", { placeholder: "имя, напр. iphone", autocapitalize: "off", autocomplete: "off" });
+  ctx.put(title("🧱 Обычный WireGuard для TURN"),
+    hint("Отдельный vanilla-WireGuard (интерфейс " + (d.iface || "wgturn0") + "). Он нужен TURN-серверу: AmneziaWG-параметры он игнорирует. "
+      + "TURN-профиль можно направить сюда, а awg0/AWG оставить обычным клиентам."),
+    h("div", { class: "card" },
+      kv("Статус", d.up ? h("span", { class: "ok" }, "● работает, UDP " + d.port)
+        : d.on ? h("span", { class: "warn" }, "▲ включён, интерфейс не поднят")
+          : h("span", { class: "muted" }, d.installed ? "○ выключен" : "○ не настроен")),
+      kv("Интерфейс", h("span", { class: "mono" }, d.iface || "wgturn0")),
+      kv("Адрес сервера", h("span", { class: "mono" }, d.address || "—")),
+      kv("Порт (UDP)", String(d.port || "—")),
+      kv("MTU", String(d.mtu || "—")),
+      kv("Публичный ключ", h("span", { class: "mono" }, d.pub || "—")),
+      kv("Клиентов", String(clients.length)),
+      h("div", { class: "row", style: "gap:8px;margin-top:8px" }, pin,
+        btn("💾 Порт", (b) => quick(b, "Порт обновлён", ["turn", "wg", "port", pin.value.trim()])),
+        d.up ? btn("⏹ Выключить", (b) => quickAsk(b, "Выключить обычный WG? TURN-клиенты отвалятся.", "Выключен", ["turn", "wg", "down"]))
+          : btn("▶️ Поднять", (b) => quick(b, "Поднят", ["turn", "wg", "up", pin.value.trim()]), "btn-primary")),
+      d.up ? btn("↪️ Направить TURN-варианты сюда", (b) => quick(b, "TURN → обычный WG", ["turn", "wg", "use"])) : null),
+    h("h2", {}, "Клиенты для TURN"),
+    (d.rows || []).length ? h("div", { class: "card list" }, (d.rows || []).map((r) => h("div", { class: "item" },
+      h("div", { class: "main" }, h("div", { class: "title mono" }, r.name + " · " + r.addr + (r.blocked ? " · ЗАБЛОКИРОВАН" : "")),
+        h("div", { class: "sub mono" }, "pub " + String(r.pub || "").slice(0, 16) + "…"
+          + " · ↓ " + fmtBytes(r.rx || 0) + " ↑ " + fmtBytes(r.tx || 0)
+          + " · handshake: " + (r.handshake ? fmtTime(r.handshake) : "—")),
+        h("div", { class: "sub" }, "трафик " + fmtBytes(r.used || 0) + (r.limit ? " / " + fmtBytes(r.limit) : "")
+          + (r.expires ? " · до " + fmtTime(r.expires) : "")
+          + (r.speed ? " · " + r.speed + " Мбит/с" : "")
+          + (r.slow ? " · 🐢 " + r.slow + " Мбит/с" : "")
+          + (r.peer ? " · пара: " + r.peer : "")
+          + (r.link ? " · 🔗 ссылка" : ""))),
+      h("div", { class: "side" },
+        h("button", { class: "ibtn", title: "Конфиг и QR", onclick: () => go("/turnc/" + encodeURIComponent(r.name) + "/qr") }, icon("qr-code")),
+        h("button", { class: "ibtn", title: "Изменить", onclick: () => go("/turnc/" + encodeURIComponent(r.name)) }, icon("square-pen")),
+        h("button", { class: "ibtn", title: "Удалить", onclick: (ev) => quickAsk(ev.currentTarget, `Удалить TURN-клиента ${r.name}?`, "Удалён", ["turn", "wg", "del", r.name]) }, icon("x")))))) : null,
+    h("div", { class: "small muted" }, "Срок, лимит трафика (блок или замедление) и лимит скорости для обычного WG."),
+    h("div", { class: "row", style: "gap:8px;margin-top:8px" }, name,
+      btn("➕ Клиент", (b) => {
+        const v = name.value.trim();
+        if (!/^[A-Za-z0-9_-]{1,32}$/.test(v)) return fail(new Error("Имя: латиница, цифры, _ и -"));
+        return quick(b, "Клиент добавлен", ["turn", "wg", "add", v]);
+      })),
+    h("div", { class: "small muted" }, "Ссылки SRTP делаются в карточке клиента (кнопка «Ссылка и QR»)."));
+});
+
+route(/^\/turn\/wg\/limits\/([A-Za-z0-9_-]+)$/, async (ctx, name) => {
+  const rows = ((await call("turn", "wg", "status")) || {}).rows || [];
+  const r = (rows.find((x) => x.name === name)) || {};
+  const days = h("input", { inputmode: "numeric", placeholder: "дней", autocapitalize: "off", autocomplete: "off" });
+  const gb = h("input", { inputmode: "numeric", placeholder: "ГБ", autocapitalize: "off", autocomplete: "off" });
+  const sp = h("input", { inputmode: "numeric", placeholder: "Мбит/с", autocapitalize: "off", autocomplete: "off" });
+  const slow = h("input", { inputmode: "numeric", placeholder: "Мбит/с (0 — блокировать)", autocapitalize: "off", autocomplete: "off" });
+  ctx.put(title("⏱ " + name),
+    hint("Срок, лимит трафика за месяц (при превышении — блок или замедление) и лимит скорости для TURN-клиента обычного WG. "
+      + "Можно связать с клиентом awg0 — тогда срок и лимиты берутся у него."),
+    h("div", { class: "card" },
+      kv("Трафик за месяц", fmtBytes(r.used || 0) + (r.limit ? " / " + fmtBytes(r.limit) : "")),
+      kv("Срок", r.expires ? fmtTime(r.expires) : "не задан"),
+      kv("Скорость", r.speed ? r.speed + " Мбит/с" : "не задана"),
+      kv("Пара к awg0", r.peer || "нет"),
+      r.blocked ? kv("Состояние", h("span", { class: "bad" }, "заблокирован")) : null),
+    (() => {
+      const cl = S.clients && S.clients.rows ? S.clients.rows : [];
+      if (!cl.length) return hint("Клиентов awg0 нет — связать не с кем.");
+      const sel = h("select", {}, [["-", "— не связан —"]].concat(cl.map((c) => [c.name, c.name]))
+        .map(([v, l]) => h("option", { value: v, selected: (r.peer || "-") === v ? "selected" : null }, l)));
+      return h("div", null, h("label", {}, "Связать с клиентом awg0"), sel,
+        btn("Сохранить связь", (b) => quick(b, sel.value === "-" ? "Связь снята" : "Связано с " + sel.value,
+          ["turn", "wg", "peer", name, sel.value])));
+    })(),
+    h("label", {}, "Срок, дней"), days,
+    btn("Задать срок", (b) => {
+      const d = +days.value.trim();
+      if (!(d > 0)) return fail(new Error("Дней > 0"));
+      return quick(b, "Срок задан", ["turn", "wg", "set", name, "expires", String(Math.floor(Date.now() / 1000) + d * 86400)]);
+    }),
+    btn("Снять срок", (b) => quick(b, "Срок снят", ["turn", "wg", "set", name, "expires-clear"])),
+    h("label", {}, "Лимит трафика, ГБ"), gb,
+    btn("Задать лимит", (b) => {
+      const g = +gb.value.trim();
+      if (!(g > 0)) return fail(new Error("ГБ > 0"));
+      return quick(b, "Лимит задан", ["turn", "wg", "set", name, "limit", String(Math.floor(g * 1073741824))]);
+    }),
+    btn("Снять лимит", (b) => quick(b, "Лимит снят", ["turn", "wg", "set", name, "limit-clear"])),
+    h("label", {}, "Лимит скорости, Мбит/с"), sp,
+    btn("Задать скорость", (b) => {
+      const v = +sp.value.trim();
+      if (!(v > 0)) return fail(new Error("Мбит/с > 0"));
+      return quick(b, "Скорость задана", ["turn", "wg", "set", name, "speed", String(v)]);
+    }),
+    btn("Снять скорость", (b) => quick(b, "Скорость снята", ["turn", "wg", "set", name, "speed-clear"])),
+    h("label", {}, "Замедлять до, Мбит/с (вместо блокировки)"), slow,
+    btn("Задать замедление", (b) => {
+      const v = +slow.value.trim();
+      if (!(v > 0)) return fail(new Error("Мбит/с > 0"));
+      return quick(b, "Замедление задано", ["turn", "wg", "set", name, "slow", String(v)]);
+    }));
+});
+
+// ── Карточка TURN-клиента: в правой панели, как у awg0-клиентов ──
+// Изменить: имя, срок, лимит трафика, скорость, замедление, пара к awg0
+route(/^\/turnc\/([A-Za-z0-9_-]+)$/, async (ctx, name) => {
+  await loadClients();                       // список слева — в актуальном виде
+  const rows = ((await call("turn", "wg", "status")) || {}).rows || [];
+  const r = rows.find((x) => x.name === name);
+  if (!r) return ctx.put(h("div", { class: "empty" }, `TURN-клиента ${name} нет`),
+    h("button", { class: "btn-block", onclick: () => replace("/clients") }, "К списку"));
+  const enc = encodeURIComponent(name);
+  const m = ((S.clients && S.clients.rows) || []).find((c) => c.turn && c.name === name) || {};
+  const inp = (ph) => h("input", { inputmode: "numeric", placeholder: ph, autocapitalize: "off", autocomplete: "off" });
+  const rename = h("input", { value: name, maxlength: 32, autocapitalize: "off", autocomplete: "off" });
+  const noteInp = h("input", { value: m.tnote || "", maxlength: 200, placeholder: "заметка", autocapitalize: "off", autocomplete: "off" });
+  const days = inp("дней"), gb = inp("ГБ"), sp = inp("Мбит/с"), slow = inp("Мбит/с (0 — блокировать)");
+  const cl = ((S.clients && S.clients.rows) || []).filter((c) => !c.turn);
+  const pairSel = h("select", {}, [["-", "— не связан —"]].concat(cl.map((c) => [c.name, c.name]))
+    .map(([v, l]) => h("option", { value: v, selected: (r.peer || "-") === v ? "selected" : null }, l)));
+  const area = (a, ...el) => h("div", { class: "a-" + a }, el);
+  const pick = (opts, cur, apply) => h("div", { class: "chips rchips" }, opts.map(([v, l]) => h("button", {
+    class: v === cur ? "on" : null, "data-v": v, title: l,
+    onclick: (ev) => (v === cur ? null : busy(ev.currentTarget, async () => {
+      await apply(v); haptic(); S.clients = null; toast(`Маршрут ${name}: ${l}`); render();
+    })) }, l)));
+
+  // Настройки — окна-листы, как у awg-клиента
+  async function setExpire(btn) {
+    const v = await sheet("Срок действия · " + name, [
+      { label: r.expires ? "♾ Снять срок" + (r.blocked ? " и разблокировать" : "") : "♾ Бессрочно", value: "none" },
+      { label: "⏳ +1 час", value: "3600" }, { label: "⏳ +1 день", value: "86400" },
+      { label: "⏳ +7 дней", value: "604800" }, { label: "⏳ +30 дней", value: "2592000" }]);
+    if (!v) return;
+    await busy(btn, async () => {
+      await (v === "none" ? call("turn", "wg", "set", name, "expires-clear")
+        : call("turn", "wg", "set", name, "expires", String(Math.floor(Date.now() / 1000) + +v)));
+      haptic(); toast("Срок обновлён"); render();
+    });
+  }
+  async function setLimit(btn) {
+    const v = await sheet("Лимит трафика · " + name, [
+      ...["10", "50", "100", "300"].map((g) => ({ label: `📶 ${g} ГБ в месяц`, value: g })),
+      ...(r.limit ? [{ label: "♾ Снять лимит", value: "off" }] : [])]);
+    if (!v) return;
+    await busy(btn, async () => {
+      await (v === "off" ? call("turn", "wg", "set", name, "limit-clear")
+        : call("turn", "wg", "set", name, "limit", String(+v * 1073741824)));
+      haptic(); toast("Лимит обновлён"); render();
+    });
+  }
+  async function setSpeed(btn) {
+    const v = await sheet("Скорость · " + name, [
+      ...SPEEDS.map((n) => ({ label: `${r.speed === n ? "✅" : "🚀"} ${n} Мбит/с`, value: String(n) })),
+      ...(r.speed ? [{ label: "♾ Без ограничения", value: "off" }] : [])]);
+    if (!v) return;
+    await busy(btn, async () => {
+      await (v === "off" ? call("turn", "wg", "set", name, "speed-clear") : call("turn", "wg", "set", name, "speed", v));
+      haptic(); toast("Скорость обновлена"); render();
+    });
+  }
+  async function setSlow(btn) {
+    const v = await sheet("Замедление при исчерпании лимита · " + name, [
+      ...SPEEDS.map((n) => ({ label: `${r.slow === n ? "✅" : "🐢"} ${n} Мбит/с`, value: String(n) })),
+      ...(r.slow ? [{ label: "♾ Снять замедление", value: "off" }] : [])]);
+    if (!v) return;
+    await busy(btn, async () => {
+      await (v === "off" ? call("turn", "wg", "set", name, "speed-clear") : call("turn", "wg", "set", name, "slow", v));
+      haptic(); toast("Замедление обновлено"); render();
+    });
+  }
+  async function setPair(btn) {
+    if (!cl.length) return fail(new Error("Клиентов awg0 нет — связать не с кем"));
+    const v = await sheet("Пара к клиенту awg0 · " + name,
+      [{ label: "— не связан —", value: "-" }, ...cl.map((x) => ({ label: "🔗 " + x.name, value: x.name }))]);
+    if (!v) return;
+    await busy(btn, async () => { await call("turn", "wg", "peer", name, v); haptic(); toast(v === "-" ? "Связь снята" : "Связано с " + v); render(); });
+  }
+
+  const chartBox = h("div");
+  call("traffic", "daily", name, 30).then((t) => t && t.total && chartBox.replaceChildren(lineChart(t))).catch(() => {});
+
+  const routeCard = h("div", { class: "card rcard" }, h("div", { class: "eyebrow" }, "маршрут"),
+    (() => {
+      const rt = (S.clients && S.clients.route) || {};
+      const kind = rt.kind;
+      if (!kind) return h("div", { class: "muted small" }, "Туннели выключены — клиент идёт напрямую через сервер. ", linkTo("Туннели →", "/tunnels"));
+      if (kind === "tun2socks") return h("div", { class: "muted small" }, "Через tun2socks идут все клиенты — выбирать нечего.");
+      if (kind === "exits") return [pick([["off", "Напрямую"], ["shared", "Общий выход"], ...(rt.nodes || []).map((n) => [n, "Нода " + n])], m.exit_choice || "shared",
+        (v) => call("exits", "client", name, v)),
+        rt.mode !== "peers" ? hint("Сейчас через exit-ноды идут все клиенты. Выбор переведёт их в режим «выбранные» — остальные останутся на общем выходе.") : null];
+      if (kind === "xray" && rt.per_client && (rt.tags || []).length >= 2) {
+        const main = rt.main === "balancer" ? "балансировщик" : rt.main;
+        return pick([["default", "По умолчанию" + (main ? ` (${main})` : "")], ...rt.tags.map((t) => ["x:" + t, t]), ["off", "Напрямую"]],
+          m.xray === false ? "off" : m.xray_out ? "x:" + m.xray_out : "default",
+          (v) => { if (v === "off") return call("tunnels", "client", "xray", name, "off"); toast("Перенастраиваю Xray…", 4000); return call("xray", "client", name, v === "default" ? "default" : v.slice(2)); });
+      }
+      const t = kind === "warp" ? "WARP" : "Xray";
+      return pick([["on", "Через " + t], ["off", "Напрямую"]], m[kind] !== false ? "on" : "off", (v) => call("tunnels", "client", kind, name, v));
+    })(),
+    h("div", { class: "small", style: "margin-top:6px" }, linkTo("🧭 Куда идёт адрес →", `/diag/route/${enc}`)));
+
+  const entryBox = h("div");
+  call("entry", "list").then((ents) => {
+    if (!ents || !(ents.some((e) => e.name) || m.entry)) return;
+    const cur = m.entry || "";
+    const at = ents.find((e) => e.name === cur);
+    entryBox.replaceChildren(h("div", { class: "card rcard" }, h("div", { class: "eyebrow" }, "вход"),
+      h("div", { class: "chips rchips" }, ents.map((e) => h("button", {
+        class: e.name === cur ? "on" : null, "data-v": e.name, title: e.addr || "",
+        onclick: (ev) => (e.name === cur ? null : busy(ev.currentTarget, async () => {
+          await call("turn", "wg", "set", name, "entry", e.name || "direct");
+          haptic(); S.clients = null; toast(`Вход ${name}: ${e.name || "напрямую"} — отправь клиенту новый конфиг`, 4500); render();
+        })) }, e.name || "Напрямую"))),
+      h("div", { class: "muted small", style: "margin-top:6px" }, "Хост в ссылке/конфиге: ", h("span", { class: "mono" }, at ? at.addr.replace(/:\d+$/, "") : "—")),
+      cur ? h("button", { class: "btn-block", style: "margin-top:8px", onclick: (ev) => quick(ev.currentTarget, "Проверяю вход…", ["turn", "wg", "entry-check", name]) }, "🩺 Проверить проброс входа") : null));
+  }).catch(() => {});
+
+  ctx.put(
+    ctx.drawer ? null : title("⏱ " + name),
+    h("div", { class: "row", style: "flex-wrap:wrap;gap:6px;margin:-4px 2px 12px" },
+      m.blocked ? pill("заблокирован", "bad") : m.online ? pill("онлайн", "ok") : pill(m.handshake ? fmtDur(m.ago || 0) + " назад" : "не подключался"),
+      pill("TURN · обычный WG", "accent")),
+    h("div", { class: "cgrid" }, area("stats", statGrid([
+      [fmtBytes(r.rx || 0), "Принято ↓", "от клиента"],
+      [fmtBytes(r.tx || 0), "Отдано ↑", "клиенту"],
+      [r.handshake ? fmtDur(Math.max(0, Math.floor(Date.now() / 1000) - r.handshake)) : "—", "Рукопожатие", r.handshake ? "назад" : "не было"],
+      [r.expires ? expShort(r.expires) : "∞", "Срок", r.expires ? fmtTime(r.expires) : "бессрочно"],
+    ])),
+    area("info", h("div", { class: "card" },
+      kv("IP", h("span", { class: "mono" }, r.addr || "—")),
+      r.peer ? kv("Пара к awg0", r.peer) : null,
+      m.tnote ? kv("Заметка", m.tnote) : null), routeCard, entryBox),
+    area("traf", h("div", { class: "card" },
+      kv("За месяц", fmtBytes(r.used || 0)),
+      kv("Лимит", r.limit ? fmtBytes(r.used || 0) + " из " + fmtBytes(r.limit) : "нет"),
+      r.limit ? meter(r.used || 0, r.limit) : null,
+      kv("Скорость", r.speed ? r.speed + " Мбит/с" : "без ограничения"),
+      r.slow ? kv("Замедление", r.slow + " Мбит/с") : null, chartBox)),
+    area("mon", switchRow("Мониторинг активности", noBot() ? "уведомления присылает Telegram-бот — он не установлен"
+      : "уведомления в чат, когда клиент пропал и вернулся", !!m.mon, async (on) => {
+      await post("/api/turn/mon", { name, on });
+      S.clients = null; toast(on ? "🔔 Мониторинг включён" : "🔕 Мониторинг выключен"); render();
+    })),
+    area("acts", h("div", { class: "actions" },
+      h("button", { class: "btn-primary", onclick: () => go(`/turnc/${enc}/qr`) }, icon("qr-code"), "Конфиг и QR"),
+      h("button", { onclick: () => go(`/turnc/${enc}/rename`) }, "✏️ Имя"),
+      h("button", { onclick: (ev) => setExpire(ev.currentTarget) }, "⏳ Срок"),
+      h("button", { onclick: (ev) => setLimit(ev.currentTarget) }, "📶 Лимит"),
+      h("button", { onclick: (ev) => setSpeed(ev.currentTarget) }, "🚀 Скорость"),
+      h("button", { onclick: (ev) => setSlow(ev.currentTarget) }, "🐢 Замедление"),
+      h("button", { onclick: () => go(`/turnc/${enc}/link`) }, icon("external-link"), "Ссылка-конфиг"),
+      cl.length ? h("button", { onclick: (ev) => setPair(ev.currentTarget) }, "🔗 Пара") : null,
+      h("button", { onclick: () => go(`/turnc/${enc}/note`) }, "📝 Заметка"))),
+    area("del", h("button", { class: "btn-danger btn-block", onclick: (ev) => turnDelete(ev.currentTarget, name) }, "🗑 Удалить TURN-клиента"))));
+});
+
+// Имя и заметка TURN-клиента — отдельные экраны (как у awg-клиента)
+route(/^\/turnc\/([A-Za-z0-9_-]+)\/rename$/, async (ctx, name) => {
+  await loadClients();
+  const inp = h("input", { value: name, maxlength: 32, autocapitalize: "off", autocomplete: "off" });
+  ctx.put(title("✏️ Имя · " + name),
+    hint("Латиница, цифры, _ и -, до 32"),
+    inp,
+    btn("Сохранить", (b) => {
+      const v = inp.value.trim();
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(v)) return fail(new Error("Имя: латиница, цифры, _ и -, до 32 символов"));
+      if (v === name) return toast("Без изменений");
+      return quick(b, "Имя изменено", ["turn", "wg", "rename", name, v], () => { S.clients = null; replace(`/turnc/${encodeURIComponent(v)}`); });
+    }, "btn-primary btn-block"),
+    h("button", { class: "btn-block", style: "margin-top:8px", onclick: () => back() }, icon("arrow-left"), "Назад"));
+});
+
+route(/^\/turnc\/([A-Za-z0-9_-]+)\/note$/, async (ctx, name) => {
+  await loadClients();
+  const m2 = ((S.clients && S.clients.rows) || []).find((c) => c.turn && c.name === name) || {};
+  const inp = h("input", { value: m2.tnote || "", maxlength: 200, placeholder: "заметка", autocapitalize: "off", autocomplete: "off" });
+  ctx.put(title("📝 Заметка · " + name),
+    hint("Видна в списке клиентов"),
+    inp,
+    btn("Сохранить", (b) => busy(b, async () => {
+      await post("/api/turn/note", { name, text: inp.value });
+      S.clients = null; haptic(); toast("Заметка сохранена"); back();
+    }), "btn-primary btn-block"),
+    h("button", { class: "btn-block", style: "margin-top:8px", onclick: () => back() }, icon("arrow-left"), "Назад"));
+});
+
+// Ручной конфиг TURN-клиента (без QR): WireGuard-конфиг + сводка TURN-серверов
+route(/^\/turnc\/([A-Za-z0-9_-]+)\/qr$/, async (ctx, name) => {
+  await loadClients();
+  let d = null;
+  try { d = await post("/api/turn/conf", { name }); } catch (e) { d = null; }
+  const text = (d && d.text) || "";
+  ctx.put(
+    ctx.drawer ? null : title("📄 " + name),
+    hint("WireGuard-конфиг TURN-клиента: для ручного добавления сервера в приложении."),
+    h("pre", { class: "small" }, text || "Конфиг недоступен"),
+    copyBtn("Скопировать ручной конфиг", text),
+    h("button", { class: "btn-primary btn-block", style: "margin-top:8px", onclick: () => go(`/turnc/${encodeURIComponent(name)}/link`) },
+      icon("external-link"), "🔗 Ссылка для автоматической настройки"),
+    h("button", { class: "btn-block", style: "margin-top:8px", onclick: () => go(`/turnc/${encodeURIComponent(name)}`) },
+      icon("arrow-left"), "Назад к клиенту"));
+});
+
+// Ссылка-конфиг iOS TURN-клиента (обычный WG через TURN) + QR
+route(/^\/turnc\/([A-Za-z0-9_-]+)\/link$/, async (ctx, name) => {
+  await loadClients();
+  const rows = ((await call("turn", "wg", "status")) || {}).rows || [];
+  const r0 = rows.find((x) => x.name === name);
+  if (!r0) return ctx.put(h("div", { class: "empty" }, `TURN-клиента ${name} нет`),
+    h("button", { class: "btn-block", onclick: () => replace("/clients") }, "К списку"));
+  const vkSaved = (r0.link_vk && /^https?:\/\//.test(r0.link_vk) && !String(r0.link_vk).startsWith("vkturnproxy://")) ? r0.link_vk : "";
+  const vk = h("input", { value: vkSaved, placeholder: "https://vk.ru/call/join/…", autocapitalize: "off", autocomplete: "off" });
+  const img = h("img", { class: "qr", alt: "QR", style: "display:none;margin-top:8px" });
+  const out = h("pre", { class: "small", style: "max-height:30vh" }, r0.link || "Ссылка появится здесь");
+  async function showQr(t) {
+    out.textContent = t;
+    try { const q = await post("/api/qr", { text: t }); if (q && q.png) { img.src = "data:image/png;base64," + q.png; img.style.display = ""; } }
+    catch (_) { /* QR не критичен — есть текст и копирование */ }
+  }
+  async function generate(withCopy) {
+    if (!vk.value.trim()) return fail(new Error("Вставь ссылку на звонок VK"));
+    const res = await callR(["turn", "wg", "link", "srtp", name, vk.value.trim()]);
+    const t = (res.log || "").trim();
+    if (!/^vkturnproxy:\/\//.test(t)) return fail(new Error(t || "Не удалось сгенерировать ссылку"));
+    if (withCopy) { copy(t); haptic(); toast("Ссылка скопирована"); }
+    await showQr(t);
+  }
+  // Ссылка уже сохранена для клиента — показываем её и QR сразу, VK вводить не нужно.
+  // Сохранена только VK-ссылка — ссылку-конфиг собираем заново из текущих настроек.
+  if (r0.link) showQr(r0.link);
+  else if (vkSaved) generate(false).catch(() => {});
+  ctx.put(
+    ctx.drawer ? null : title("📄 " + name),
+    hint((r0.link ? "Ссылка сохранена для этого клиента — можно скопировать или обновить при смене настроек."
+      : "Ссылка-конфиг SRTP (iOS): обычный WireGuard этого TURN-клиента через TURN. Вставь ссылку на звонок VK.")
+      + " Профили wdtt/csqtt — у отдельных пользователей (раздел «Клиенты», фильтр WDTT/csqtt)."),
+    h("label", {}, "VK-ссылка (звонок)"), vk,
+    btn(r0.link ? "Обновить и скопировать" : "Сгенерировать и скопировать", (b) => busy(b, () => generate(true)), "btn-primary btn-block"),
+    img,
+    h("div", { class: "even2", style: "margin-top:8px" },
+      h("button", { class: "btn-primary", onclick: () => copy(out.textContent) }, icon("copy"), "Скопировать"),
+      h("button", { onclick: () => go(`/turnc/${encodeURIComponent(name)}`) }, icon("arrow-left"), "Назад")),
+    out);
 });
 
 // ── Веб-панель: вход и выход ──────────────────────────────

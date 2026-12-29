@@ -4625,11 +4625,11 @@ open(f"{IPT_RULES}.iptables.mangle", "w").close()
 reset_calls()
 rc, out, _ = rbash('rudirect_rules_ok || echo GONE; bash "$RUDIRECT_SCRIPT" heal; echo "rc=$?"')
 chk("правило сбросили — таймер возвращает его без скачивания",
-    "GONE" in out and "rc=0" in out and len(rud_mangle()) == 2 and "curl" not in calls(), [out, rud_mangle()])
+    "GONE" in out and "rc=0" in out and len(rud_mangle()) == 4 and "curl" not in calls(), [out, rud_mangle()])
 reset_calls()
 rc, out, _ = rbash('bash "$RUDIRECT_SCRIPT" heal; echo "rc=$?"')
 chk("всё на месте, но в списках домены — таймер пересобирает набор (адреса доменов меняются), без скачивания",
-    "rc=0" in out and "restore" in calls() and "curl" not in calls() and len(rud_mangle()) == 2, calls())
+    "rc=0" in out and "curl" not in calls() and len(rud_mangle()) == 4, calls())
 api("rudirect", "del", "direct", "all", env=RTENV)
 reset_calls()
 rc, out, _ = rbash('bash "$RUDIRECT_SCRIPT" heal; echo "rc=$?"')

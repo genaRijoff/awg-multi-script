@@ -1005,7 +1005,7 @@ warp_status() {
     # Дата-центр Cloudflare, через который сейчас выходит WARP (город и страна)
     [[ ( "$st" == on || "$st" == plus ) && -n "$colo" ]] && echo -e "  Дата-центр: ${W}$(colo_label "$colo")${N}"
     [[ -n "$wip" ]] && echo -e "  Внешний IP: ${C}$wip${N}"
-    n=$(grep -c . "$WARP_PEERS" 2>/dev/null || true); total=$(clients_name_ip | wc -l)
+    n=$(grep -c . "$WARP_PEERS" 2>/dev/null || true); total=$(all_clients_name_ip | wc -l)
     echo -e "  Клиентов  : ${W}${n:-0}${N} из $total через WARP"
   elif [[ -f "$WARP_STATE.failed" ]]; then
     echo -e "  Туннель   : ${R}выключен health-check'ом (WARP не отвечал)${N}"

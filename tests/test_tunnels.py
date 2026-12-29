@@ -158,7 +158,7 @@ chk("«блокировать», WARP лежит: снятый с него кл�
     HELD.search(re.search("H .*", out).group(0)) and VIA0 in re.search("O .*", out).group(0)
     and HELD.search(re.search("K .*", out).group(0)), out)
 fresh()
-out = run('''echo 10.23.45.2 > "$WARP_PEERS"; warp_wg_bringup; echo active > "$WARP_STATE"; _tunfail_need && echo NEED; networkd_keep_rules; cat "$NETWORKD_DROPIN"
+out = run('''echo 10.23.45.2 > "$WARP_PEERS"; warp_wg_bringup; echo active > "$WARP_STATE"; _tunfail_need && echo NEED; networkctl() { :; }; systemctl() { return 0; }; networkd_keep_rules; cat "$NETWORKD_KEEP_CONF"
 echo "10.23.45.2|x" > "$EXITS_PEERS"; exits_state_set state active mode peers balancer ecmp single_exit de order nl
 tunnels_panic_reset quiet; paste -sd' ' "$EXITS_STATE"''')
 chk("сторож нужен и в режиме «напрямую»; systemd-networkd велено не трогать чужие правила",

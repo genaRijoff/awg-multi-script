@@ -103,10 +103,10 @@ peers_del() {
 }
 
 # Убрать адреса, которых больше нет среди клиентов.
-peers_sync() {
-  local f="$1" live line
+peers_sync() {  # файл [резолвер-клиентов]
+  local f="$1" res="${2:-all_clients_name_ip}" live line
   [[ -f "$f" ]] || return 0
-  live=" $(clients_name_ip | cut -d'|' -f2 | tr '\n' ' ') "
+  live=" $($res | cut -d'|' -f2 | tr '\n' ' ') "
   while IFS= read -r line; do
     [[ -n "$line" && "$live" == *" ${line%%|*} "* ]] && echo "$line"
   done < "$f" > "$f.tmp" || true
@@ -114,13 +114,13 @@ peers_sync() {
 }
 
 # Все клиенты через туннель; строки «IP|выход» (свой выход Xray) остаются.
-peers_all() {  # файл
-  local ip
-  mkdir -p "$(dirname "$1")"
-  clients_name_ip | cut -d'|' -f2 | while IFS= read -r ip; do
-    grep -E "^${ip//./\\.}(\||$)" "$1" 2>/dev/null | head -1 | grep . || echo "$ip"
-  done > "$1.new"
-  mv -f "$1.new" "$1"
+peers_all() {  # файл [резолвер-клиентов]
+  local f="$1" res="${2:-all_clients_name_ip}" ip
+  mkdir -p "$(dirname "$f")"
+  $res | cut -d'|' -f2 | while IFS= read -r ip; do
+    grep -E "^${ip//./\\.}(\||$)" "$f" 2>/dev/null | head -1 | grep . || echo "$ip"
+  done > "$f.new"
+  mv -f "$f.new" "$f"
 }
 
 # Свои выходы клиентов Xray живут в конфиге самого Xray (правила по адресу):
@@ -135,10 +135,11 @@ _xray_outs_apply() {  # прежний вывод _xray_outs
   info "Перезапускаю туннель"; xray_restart
 }
 
-peers_seed() {
-  [[ -f "$1" ]] && return 0
-  mkdir -p "$(dirname "$1")"
-  clients_name_ip | cut -d'|' -f2 > "$1"
+peers_seed() {  # файл [резолвер-клиентов]
+  local f="$1" res="${2:-all_clients_name_ip}"
+  [[ -f "$f" ]] && return 0
+  mkdir -p "$(dirname "$f")"
+  $res | cut -d'|' -f2 > "$f"
 }
 
 # Клиент удалён — убрать его из всех туннелей и снять его правила. Свой выход
@@ -163,7 +164,9 @@ _tunnel_peer_drop() {  # ip
 RT_FUNCS=(valid_ip valid_cidr conf_iface_get server_net ipt_add ipt_ins ipt_del
           ipt_del_grep ipt_del_tagged rp_filter_loose rt_local_rule rt_fw_up rt_fw_down rt_up rt_down
           rt_rules_clear rt_rules_want rt_rules_sync rt_rules_file rt_live_drop rt_held rt_fail_name rt_fail_mode rt_fail_route rt_tunnel_on rt_table_live rt_release_held
+          turn_client_nets turn_client_ifaces
           RT_LOCAL_PRIO SERVER_CONF AWG_IF WGOBF_IF WGOBF_STATE TUNFAIL_CONF TUNFAIL_LOG WARP_STATE XRAY_STATE
+          TURN_WG_IF TURN_WDTT_IF TURN_CSQTT_IF TURN_WG_ADDR TURN_WDTT_NET TURN_CSQTT_NET
           EXITS_STATE T2S_UNIT T2S_TABLE WARP_TABLE XRAY_TABLE EXITS_TABLE EXITS_TABLE_BASE EXITS_TABLE_MAX)
 
 # ── Если туннель упал ─────────────────────────────────────
@@ -331,6 +334,24 @@ rt_fw_up() {  # устройство [nonat]
     ipt_add -t nat POSTROUTING -s "$net" -o "$dev" -j MASQUERADE -m comment --comment "$tag"
     [[ -z "$wnet" ]] || ipt_del -t nat POSTROUTING -s "$wnet" -o "$dev" -j RETURN -m comment --comment "$tag"
   fi
+  # TURN-клиенты (wgturn0/wdtt0/csqtt1) — в этот же туннель, как awg0.
+  # csqtt сам MASQUERADE-ит «всё, что не в csqtt1», и его правило перебьёт наше
+  # (NAT срабатывает по первому совпадению) — поэтому для csqtt-подсети
+  # вставляем MASQUERADE наверх: exit-трафик уйдёт в туннель, а не на WAN.
+  local tn td
+  for tn in $(turn_client_nets); do
+    if [[ "${2:-}" == nonat ]]; then
+      ipt_del -t nat POSTROUTING -s "$tn" -o "$dev" -j MASQUERADE -m comment --comment "$tag"
+    elif [[ "$tn" == "$TURN_CSQTT_NET" ]]; then
+      ipt_ins -t nat POSTROUTING -s "$tn" -o "$dev" -j MASQUERADE -m comment --comment "$tag"
+    else
+      ipt_add -t nat POSTROUTING -s "$tn" -o "$dev" -j MASQUERADE -m comment --comment "$tag"
+    fi
+  done
+  for td in $(turn_client_ifaces); do
+    ipt_ins FORWARD -i "$td" -o "$dev" -j ACCEPT -m comment --comment "$tag"
+    ipt_ins FORWARD -i "$dev" -o "$td" -j ACCEPT -m comment --comment "$tag"
+  done
   ipt_ins FORWARD -i "$AWG_IF" -o "$dev" -j ACCEPT -m comment --comment "$tag"
   ipt_ins FORWARD -i "$dev" -o "$AWG_IF" -j ACCEPT -m comment --comment "$tag"
   # MSS по MTU маршрута: у туннеля MTU меньше, а ICMP «нужна фрагментация»
@@ -376,7 +397,7 @@ rt_up() {  # устройство таблица peers|- [src] [nonat]
   # Удержание другого туннеля снимается последним — клиенты уже в этом
   rt_fw_up "$dev" "${5:-}" || rc=1
   if [[ "$peers" == - ]]; then
-    rt_rules_sync "$table" "$table" <<< "$net $table" || return 1
+    rt_rules_sync "$table" "$table" < <(printf '%s %s\n' "$net" "$table"; for tn in $(turn_client_nets); do printf '%s %s\n' "$tn" "$table"; done) || return 1
   else
     rt_rules_file "$peers" "$table"
   fi
@@ -502,7 +523,7 @@ tunnel_client() {
   case "$2${3:+|}" in
     all) peers_all "$file" ;;
     none) : > "$file" ;;
-    *) ip=$(clients_name_ip | awk -F'|' -v n="$2" '$1 == (n "") {print $2; exit}')
+    *) ip=$(all_clients_name_ip | awk -F'|' -v n="$2" '$1 == (n "") {print $2; exit}')
        [[ -n "$ip" ]] || { err "Клиента $2 нет"; return 1; }
        peers_seed "$file"
        if [[ "${3:-on}" == on ]]; then peers_has "$file" "$ip" || peers_add "$file" "$ip"

@@ -100,6 +100,7 @@ def menu_kb(d: dict) -> ui.InlineKeyboardMarkup:
         (f"⬆️ Есть {d['update']}" if d.get("update") else "⬆️ Обновление", "upd"),
         ("🛡 Обфускатор", "wo"),
         ("💻 Веб-панель", "web"),
+        ("📡 TURN", "turn"),
         ui.Row(("🔄 Обновить", "main")),
         ui.Row(("Поддержать 💚", SUPPORT_URL)),
     )

@@ -12,3 +12,4 @@ __pycache__/
 
 # Сборка из src/ (./build.sh)
 dist/
+.DS_Store

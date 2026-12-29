@@ -14,7 +14,7 @@ OUT="${1:-dist/awg2.sh}"
 
 LIBS=(
   core const sys net conf module params mimicry server clients entry expire speed
-  tunnels warp dns cascade xray tun2socks exits wgobf cert
+  tunnels warp dns dnsmasq cascade xray tun2socks exits wgobf turn cert
   backup amnezia update bot web antiscan vkblock rublock smtpblock rudirect egress tunfail uninstall diag menu api cli
 )
 

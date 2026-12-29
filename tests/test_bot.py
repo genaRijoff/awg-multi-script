@@ -312,11 +312,11 @@ async def run():
     chk("сводка сервера", "AWG Toolza" in text and "AWG 2.0" in text and "2 клиента · 0 онлайн" in text, text)
     chk("шапка блоками", text.count("<blockquote>") >= 3 and "<b>vm" not in text.split("<blockquote>")[0], text)
     datas = [d for _, d in buttons]
-    chk("пункты меню в порядке awg2, веб-панель — как «w»",
-        datas[:10] == ["srv", "cl", "diag", "bk", "tun", "botm", "del", "upd", "wo", "web"], buttons)
+    chk("пункты меню в порядке awg2, веб-панель — как «w», затем TURN",
+        datas[:11] == ["srv", "cl", "diag", "bk", "tun", "botm", "del", "upd", "wo", "web", "turn"], buttons)
     rows = keyboard(SESSION.sent)
     chk("главное меню — два столбца, «Обновить» и «Поддержать» во всю ширину",
-        [len(r) for r in rows] == [2, 2, 2, 2, 2, 1, 1] and rows[-2][0].callback_data == "main",
+        [len(r) for r in rows] == [2, 2, 2, 2, 2, 1, 1, 1] and rows[-2][0].callback_data == "main",
         [[b.text for b in r] for r in rows])
     chk("в самом низу — «Поддержать 💚» во всю ширину, ссылкой",
         rows[-1][0].text == "Поддержать 💚" and rows[-1][0].url == "https://t.me/awgToolza/156/157"
@@ -332,7 +332,8 @@ async def run():
 
     print("Клиенты")
     text, buttons = screen(await press("cl"))
-    chk("список клиентов", "Клиенты: 2" in text and ("cl:v:alice" in [d for _, d in buttons]), [text, buttons])
+    chk("список клиентов", "Клиенты:" in text and ("cl:v:alice" in [d for _, d in buttons])
+        and any(d.startswith("turn:") for _, d in buttons) and ("cl:bulk" in [d for _, d in buttons]), [text, buttons])
     now = int(time.time())
     with open(AWG_DUMP, "w") as f:
         f.write(f"PRIV\tPUB\t51820\toff\nPUBALICE=\t(none)\t(none)\t10.23.45.2/32\t{now - 3600}\t0\t0\toff\n"

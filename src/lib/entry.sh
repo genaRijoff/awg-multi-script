@@ -210,8 +210,8 @@ _entry_assign_all() {  # имя|direct — все клиенты
 # 0 — дошёл, 1 — нет, 2 — проверить нельзя (адрес не найден, нет модуля string).
 # Почему проверка не прошла, если причина известна точнее «пакеты не дошли».
 ENTRY_PROBE_TAG="awg2-entry-check" ENTRY_PROBE_WHY=""
-entry_probe() {  # хост:порт ([IPv6]:порт)
-  local host="${1%:*}" port="${1##*:}" ip mark i n ipt=iptables rc=1
+entry_probe() {  # хост:порт ([IPv6]:порт) [локальный_порт]
+  local host="${1%:*}" port="${1##*:}" lport="${2:-$(server_port)}" ip mark i n ipt=iptables rc=1
   ENTRY_PROBE_WHY=""
   host="${host#[}"; host="${host%]}"
   if [[ "$host" == *:* ]]; then
@@ -223,7 +223,7 @@ entry_probe() {  # хост:порт ([IPv6]:порт)
   [[ -n "$ip" ]] || return 2
   mark="$ENTRY_PROBE_TAG-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
   _entry_probe_clean "$ipt"
-  "$ipt" -t raw -I PREROUTING 1 -p udp --dport "$(server_port)" -m string --algo bm --string "$mark" \
+  "$ipt" -t raw -I PREROUTING 1 -p udp --dport "$lport" -m string --algo bm --string "$mark" \
     -m comment --comment "$ENTRY_PROBE_TAG" -j ACCEPT 2>/dev/null || return 2
   for i in 1 2 3 4; do
     { printf '%s' "$mark" > "/dev/udp/$ip/$port"; } 2>/dev/null || true
@@ -240,6 +240,26 @@ _entry_probe_clean() {  # iptables|ip6tables
   while IFS= read -r rule; do
     printf '%s\n' "${rule/#-A /-D }" | xargs "$1" -t raw 2>/dev/null || true
   done < <("$1-save" -t raw 2>/dev/null | grep -E -- "^-A .*--comment \"?${ENTRY_PROBE_TAG}\"?( |$)" || true)
+}
+
+# Проверка входа на конкретном порту (для TURN-транспортов): пакет с сервера на
+# <вход>:ПОРТ должен вернуться на этот порт — значит на сервере-входе есть проброс.
+entry_check_port() {  # имя порт
+  local name="${1:-}" port="${2:-}" a m rc=0
+  [[ "$port" =~ ^[0-9]{2,5}$ ]] || { err "Порт: 1-65535"; return 1; }
+  server_exists || { err "Сервер не создан"; return 1; }
+  a=$(py entry "$SERVER_CONF" get "$name" 2>/dev/null)
+  [[ -n "$a" ]] || { err "Точки входа «$name» нет"; return 1; }
+  info "Проверяю вход «$name»: пакет на ${a%:*}:$port должен вернуться на порт $port"
+  entry_probe "$a" "$port" || rc=$?
+  m=$(case "$rc" in 0) echo ok ;; 1) echo fail ;; *) echo unknown ;; esac)
+  _entry_check_save "$name" "$a" "$m"
+  case "$rc" in
+    0) ok "Вход работает: пакеты через $a доходят до этого сервера (порт $port)" ;;
+    1) err "Через $a пакеты на порт $port не дошли — на сервере-входе нужен проброс: UDP $port → $(public_ip_cached):$port" ;;
+    *) warn "Проверить не удалось — проверь клиентом"; rc=0 ;;
+  esac
+  return "$rc"
 }
 
 _own_ip6() { ip -6 -o addr show scope global 2>/dev/null | awk '{split($4, a, "/"); print tolower(a[1])}' | grep -qxF "${1,,}"; }

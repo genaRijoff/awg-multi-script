@@ -10,6 +10,7 @@ LIB="$1"; T="$2"; PART="${3:-tunnels}"
 src=$(cat "$LIB"); src="${src%main \"\$@\"*}"
 eval "$src"
 STATE_DIR="$T/state"; mkdir -p "$STATE_DIR"
+LOG_FILE="$T/awg2.log"   # log_info пишет сюда; без него set -u роняет служебные пути
 SERVER_CONF="$T/awg0.conf"; printf '[Interface]
 Address = 10.23.45.1/24
 ListenPort = 51820
@@ -18,6 +19,7 @@ WARP_PEERS="$T/warp.peers"; echo "10.23.45.2" > "$WARP_PEERS"
 WARP_STATE="$T/warp.state"; touch "$WARP_STATE"; XRAY_STATE="$T/xray.state"; EXITS_STATE="$T/exits.state"; XRAY_PEERS="$T/xray.peers"
 TUNFAIL_CONF="$T/tunnel-fail.conf"; TUNFAIL_LOG="$T/tunfail.log"; WGOBF_STATE="$T/wgobf"; VKBLOCK_CONF="$T/vk.conf"
 RUDIRECT_DIR="$T/rud"; RUDIRECT_CONF="$RUDIRECT_DIR/rudirect.conf"; RUDIRECT_USER="$T/user"; RUDIRECT_LOG="$T/rud.log"
+RUDIRECT_RPFSAVE="$RUDIRECT_DIR/rpf.saved"
 TUNFAIL_RUN="$T/tunfail"; NETWORKD_DROPIN="$T/networkd.conf"; DNS_SYSCTL="$T/dns.sysctl"; FW_SAVED_DIR="$T/iptables"
 DIAG_FWD=/proc/sys/net/ipv4/ip_forward
 ipt_add() { :; }; ipt_ins() { :; }; ipt_del() { :; }; ipt_del_grep() { :; }; ipt_del_tagged() { :; }
@@ -215,8 +217,14 @@ u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind((host, 53))
 if len(sys.argv) > 3:          # «интернет»: ещё и DoT на 853
     t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); t.bind((host, 853)); t.listen(8)
     threading.Thread(target=lambda: [t.accept()[0].close() for _ in iter(int, 1)], daemon=True).start()
+# Ответ «интернета» и dnscrypt — настоящий DNS-пакет (dnsmasq его принимает);
+# признак откуда ответ — последний байт A-записи: 1 — DNSCRYPT, 2 — LEAK
+ANS = {b"DNSCRYPT": 1, b"LEAK": 2}[tag]
 while True:
-    q, a = u.recvfrom(512); u.sendto(tag + b":" + q, a)
+    q, a = u.recvfrom(512)
+    end = q.index(b"\x00", 12) + 5
+    rr = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x01\x2c\x00\x04" + bytes([10, 0, 0, ANS])
+    u.sendto(q[:2] + b"\x81\x80" + q[4:6] + b"\x00\x01\x00\x00\x00\x00" + q[12:end] + rr, a)
 PY
   cat > "$T/q.py" <<'PY'
 import socket, sys
@@ -225,8 +233,12 @@ try:
     if kind == "dot":
         socket.create_connection(("1.1.1.1", 853), timeout=2).close(); print("DOT-OPEN")
     else:
-        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(2); u.sendto(b"q", ("1.1.1.1", 53))
-        d, a = u.recvfrom(512); print(d.decode().split(":")[0], a[0])
+        # настоящий DNS-запрос A-записи example.com; ответ: последний байт A-записи = источник
+        qry = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x07example\x03com\x00\x00\x01\x00\x01"
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(2); u.sendto(qry, ("1.1.1.1", 53))
+        d, a = u.recvfrom(512)
+        src = {1: "DNSCRYPT", 2: "LEAK"}.get(d[-1], "UNKNOWN")
+        print(src, "1.1.1.1")
 except OSError as e:
     print("NO", type(e).__name__)
 PY
@@ -237,6 +249,19 @@ PY
   q() { nsenter -t "$1" -n python3 -I "$T/q.py" "$2"; }
   eval "$(sed -n '/^ipt_add() {/,/^}/p;/^ipt_ins() {/,/^}/p;/^ipt_del() {/,/^}/p;/^ipt_del_tagged() {/,/^}/p;/^ipt_del_grep() {/,/^}/p' "$LIB")"
   DNS_PROXY_ADDR=127.0.2.1 DNS_PROXY_PORT=53
+  DNS_PROXY_STATE="$T/dns.state"; : > "$DNS_PROXY_STATE"
+  dns_installed() { [[ -f "$DNS_PROXY_STATE" ]]; }   # «DNS настроен» — без пакета на стенде
+  unit_active() { return 0; }                        # dnsmasq «жив»
+  # Схема «dnsmasq перед dnscrypt»: клиентский DNAT → dnsmasq 127.0.2.2:5354 → dnscrypt 127.0.2.1:53
+  DNSMASQ_ADDR=127.0.2.2 DNSMASQ_PORT=5354 DNSMASQ_CONF="$T/dnsmasq.conf"
+  DNSMASQ_SET4=awg2-dom-direct
+  # Конфиг — настоящей функцией модуля: домен direct.list попадает в ipset=
+  mkdir -p "$RUDIRECT_USER"; echo "example.com" > "$RUDIRECT_USER/direct.list"
+  dnsmasq_write_conf
+  ipset create "$DNSMASQ_SET4" hash:ip family inet timeout "$DNSMASQ_TTL" -exist 2>/dev/null || true
+  dnsmasq -C "$DNSMASQ_CONF" --pid-file="$T/dnsmasq.pid" --keep-in-foreground </dev/null >"$T/dnsmasq.log" 2>&1 & DM=$!
+  trap 'kill $CA $CW $NET $S1 $S2 $DM 2>/dev/null' EXIT
+  sleep 1
 else
   ip tuntap add mode tun dev awg0; ip addr add 10.23.45.1/24 dev awg0; ip link set awg0 up
   ip link add eth0 type veth peer name eth0p; ip addr add 203.0.113.10/24 dev eth0; ip link set eth0 up; ip link set eth0p up
@@ -349,6 +374,34 @@ ok "таймер возвращает обе метки" 'rudirect_rules_ok && (
 ok "сводка: $(rudirect_summary)" '[[ "$(rudirect_summary)" == "сетей РФ 1024, своих напрямую 1, через туннель 1" ]]'
 rudirect_run apply >/dev/null
 ok "повтор apply — без дублей правил" '(( $(iptables-save -t mangle | grep -c awg2-rudirect) == 2 && $(ip rule show | grep -c "fwmark 0x52550000") == 1 ))'
+echo "── Домены direct.list, наполненные dnsmasq: отдельный набор ──"
+ipset create awg2-dom-direct hash:ip family inet timeout 86400 -exist
+ipset add awg2-dom-direct 10.10.10.10 -exist
+rudirect_run apply >/dev/null
+ok "набор доменов — правило на awg0 и wgobf0: всего 4 правила" \
+  '(( $(iptables-save -t mangle | grep -c "match-set awg2-dom-direct") == 2 )) && rudirect_rules_ok'
+out=$(diag_route alice 10.10.10.10)
+ok "куда идёт: адрес из набора доменов — rudirect (dnsmasq): $out" \
+  '[[ "$out" == *$'"'"'\trudirect\teth0\t'"'"'*"домен"* ]]'
+_rud_rule_dom "$AWG_IF"; _rud_del_rule "${RUDIRECT_RULE_DOM[@]}"
+ok "правило набора доменов пропало — состояние неисправно" '! rudirect_rules_ok'
+rudirect_run heal >/dev/null
+ok "таймер вернул правило набора доменов" '(( $(iptables-save -t mangle | grep -c "match-set awg2-dom-direct") == 2 )) && rudirect_rules_ok'
+echo "── Таймер доменов: резолв на сервере, работает и без DNS ──"
+v=$(_rud_entry_norm '*.example.net')
+ok "*.example.net нормализуется в example.net" '[[ "$v" == example.net ]]'
+echo "example.com" >> "$RUDIRECT_USER/direct.list"
+getent() { [[ "$1" == ahostsv4 ]] && printf '%s  STREAM %s\n' "$([[ "$2" == www.example.com ]] && echo 93.184.216.35 || echo 93.184.216.34)" "$2"; }
+rudirect_run domains >/dev/null
+unset -f getent
+ok "домен direct.list резолвнут сервером и попал в набор" 'ipset test awg2-dom-direct 93.184.216.34 2>/dev/null'
+ok "www-поддомен тоже резолвнут (расширенный резолв)" 'ipset test awg2-dom-direct 93.184.216.35 2>/dev/null'
+echo "── Набор не переживает ребут: apply создаёт его заново ──"
+for dev in "$AWG_IF" "$WGOBF_IF"; do _rud_rule_dom "$dev"; _rud_del_rule "${RUDIRECT_RULE_DOM[@]}"; done
+ipset destroy awg2-dom-direct
+rudirect_run apply >/dev/null
+ok "apply создал набор доменов и правило без DNS-состояния" \
+  'ipset list -n awg2-dom-direct &>/dev/null && (( $(iptables-save -t mangle | grep -c "match-set awg2-dom-direct") == 2 ))'
 ok "счётчики читаются: $(rudirect_counters)" '[[ "$(rudirect_counters)" =~ ^[0-9]+\ [0-9]+$ ]]'
 # Много клиентов в туннелях — длинный «ip rule show»: при pipefail «… | grep -q»
 # ловил SIGPIPE и правило «пропадало»
@@ -391,7 +444,7 @@ echo 0 > /proc/sys/net/ipv4/ip_forward
 out=$(diag_route alice 1.1.1.1); ok "пересылка выключена — none с подсказкой: $out" '[[ "$out" == *$'"'"'\tnone\t'"'"'*ip_forward* ]]'
 echo 1 > /proc/sys/net/ipv4/ip_forward
 _rud_set ON 0; rudirect_run off
-ok "off: правила и набор сняты" '! ipset list -n awg2-ru &>/dev/null && ! grep -q awg2-rudirect <<< "$(iptables-save -t mangle)" && ! grep -q fwmark <<< "$(ip rule show)"'
+ok "off: правила и наборы сняты" '! ipset list -n awg2-ru &>/dev/null && ! ipset list -n awg2-dom-direct &>/dev/null && ! grep -q awg2-rudirect <<< "$(iptables-save -t mangle)" && ! grep -q fwmark <<< "$(ip rule show)"'
 elif [[ "$PART" == rpf ]]; then
 echo "── РФ напрямую: настоящий трафик и строгий rp_filter на аплинке ──"
 mkwarp; rt_up warp0 200 "$WARP_PEERS"
@@ -416,6 +469,8 @@ rudirect_run heal
 ok "…починен (eth0=2 сильнее all=1) — ответ есть" '[[ "$(rpf eth0)" == 2 ]] && rudirect_rules_ok && reach 77.1.1.1'
 echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter; echo 1 > /proc/sys/net/ipv4/conf/eth0/rp_filter
 out=$(diag_route bob 77.1.1.1); ok "клиент без туннеля при строгом — rudirect без подсказки (обратный путь и так eth0)" '[[ "$out" == *$'"'"'\trudirect\teth0\t'"'"'* ]]'
+rudirect_run off
+ok "выключение «РФ напрямую» вернуло rp_filter eth0 на прежнее значение (1)" '[[ "$(rpf eth0)" == 1 ]] && [[ ! -e "$RUDIRECT_RPFSAVE" ]]'
 elif [[ "$PART" == blocks ]]; then
 echo "── Почта: порт 25 клиентов закрыт ──"
 SMTPBLOCK_FLAG="$T/smtpblock"
@@ -572,13 +627,15 @@ elif [[ "$PART" == dns ]]; then
 echo "── Шифрованный DNS: перехват с awg0 и wgobf0 на настоящем трафике ──"
 ok "без перехвата DNS клиента обфускатора уходит в интернет открыто, DoT открыт" \
   '[[ "$(q "$CW" dns)" == "LEAK 1.1.1.1" && "$(q "$CW" dot)" == DOT-OPEN ]]'
+_rud_set ON 1            # «РФ напрямую» включено — цель DNAT это dnsmasq
 dns_rules_down; dns_rules_up
 ok "клиент AWG: запрос на 1.1.1.1 ответил dnscrypt сервера, адрес ответа — 1.1.1.1" '[[ "$(q "$CA" dns)" == "DNSCRYPT 1.1.1.1" ]]'
 ok "клиент WG + обфускатора: то же — DNS не уходит открыто" '[[ "$(q "$CW" dns)" == "DNSCRYPT 1.1.1.1" ]]'
+ok "dnsmasq: адрес example.com из ответа клиенту попал в awg2-dom-direct" 'ipset test awg2-dom-direct 10.0.0.1 2>/dev/null'
 ok "DoT (853) закрыт у обоих" '[[ "$(q "$CA" dot)" == NO* && "$(q "$CW" dot)" == NO* ]]'
 ok "правила перехвата на месте (dns_rules_ok)" 'dns_rules_ok'
 # Старая версия: перехват был только на awg0 — сторож увидит дыру и доставит правила
-iptables -t nat -D PREROUTING -i wgobf0 -p udp --dport 53 -j DNAT --to-destination 127.0.2.1:53 -m comment --comment awg2-dns
+iptables -t nat -D PREROUTING -i wgobf0 -p udp --dport 53 -j DNAT --to-destination 127.0.2.2:5354 -m comment --comment awg2-dns
 ok "правила wgobf0 нет (обновление со старой версии) — dns_rules_ok это видит" '! dns_rules_ok'
 dns_rules_up
 ok "dns_rules_up доставил его — снова dnscrypt, без дублей" \
@@ -617,7 +674,7 @@ _dns_sysctl_write
 ok "обновление со старой версии: «all» снят, перехват работает" \
   '[[ "$(cat /proc/sys/net/ipv4/conf/all/route_localnet)" == 0 && "$(q "$CA" dns)" == "DNSCRYPT 1.1.1.1" ]]'
 for r in "-t mangle -D PREROUTING -i awg0 -p tcp --dport 853 -j DROP" "-D INPUT -i wgobf0 -d 127.0.2.1 -p tcp --dport 53 -j ACCEPT" \
-         "-t nat -D PREROUTING -i awg0 -p tcp --dport 53 -j DNAT --to-destination 127.0.2.1:53"; do
+         "-t nat -D PREROUTING -i awg0 -p tcp --dport 53 -j DNAT --to-destination $(dns_target)"; do
   iptables $r -m comment --comment awg2-dns
   ok "сброшено «${r:0:44}…» — dns_rules_ok видит" '! dns_rules_ok'
   dns_rules_up
@@ -634,6 +691,205 @@ ok "сохранённые правила с набором, которого н
 fw_saved_forget awg2-vkblock awg2-dns
 ok "после выключения функций их строк там нет, чужие на месте — файл принимается" \
   'cmp -s "$FW_SAVED_DIR/rules.v4" "$SAVED" && iptables-restore --test < "$FW_SAVED_DIR/rules.v4"'
+echo "── Fallback: dnsmasq упал — DNS напрямую в dnscrypt (только dns_rules_up) ──"
+unit_active() { return 1; }          # dnsmasq не работает
+dns_rules_up
+ok "dnsmasq не работает — DNAT переключён прямо в dnscrypt, старых правил нет" \
+  '[[ "$(iptables -t nat -S PREROUTING | grep "dport 53" | grep -c "127.0.2.1:53")" == 4 ]] \
+   && [[ "$(iptables -t nat -S PREROUTING | grep -c "127.0.2.2:5354")" == 0 ]] && dns_rules_ok'
+unit_active() { return 0; }          # служба вернулась
+dns_rules_up
+ok "dnsmasq вернулся — DNAT снова через dnsmasq, правил на dnscrypt нет" \
+  '[[ "$(iptables -t nat -S PREROUTING | grep "dport 53" | grep -c "127.0.2.2:5354")" == 4 ]] \
+   && [[ "$(iptables -t nat -S PREROUTING | grep -c "127.0.2.1:53")" == 0 ]] && dns_rules_ok'
+_rud_set ON 0; dns_rules_down; dns_rules_up
+ok "«РФ напрямую» выключено — DNAT снова прямо в dnscrypt, правила на месте" \
+  '[[ "$(iptables -t nat -S PREROUTING | grep "dport 53" | grep -c "127.0.2.1:53")" == 4 ]] && dns_rules_ok'
+dns_rules_down
+ok "выключили DNS — правила сняты, клиенты снова ходят к своему DNS" \
+  '! grep -q awg2-dns <<< "$(iptables-save)" && [[ "$(q "$CW" dns)" == "LEAK 1.1.1.1" && "$(q "$CW" dot)" == DOT-OPEN ]]'
+elif [[ "$PART" == emit ]]; then
+echo "── Служебные скрипты: нужные символы встроены, под set -u не падают ──"
+DNS_PERSIST_SCRIPT="$T/dns-persist.sh"; DNS_HEALTH_SCRIPT="$T/dns-health.sh"; RUDIRECT_SCRIPT="$T/rudirect.sh"
+write_unit() { printf '%s\n' "$1" >> "$T/units.list"; cat >/dev/null; }
+systemctl() { return 0; }
+_dns_emit_helpers
+_rudirect_emit
+ok "awg-dns-persist знает DNSMASQ_ADDR" 'grep -q "DNSMASQ_ADDR=" "$DNS_PERSIST_SCRIPT"'
+ok "awg-dns-healthcheck знает DNSMASQ_UNIT" 'grep -q "DNSMASQ_UNIT=" "$DNS_HEALTH_SCRIPT"'
+ok "awg2-rudirect знает RUDIRECT_RPFSAVE" 'grep -q "RUDIRECT_RPFSAVE=" "$RUDIRECT_SCRIPT"'
+ok "awg2-rudirect знает набор доменов" 'grep -q "DNSMASQ_SET4=" "$RUDIRECT_SCRIPT"'
+sed 's/^dns_persist_run$/dns_rules_up/' "$DNS_PERSIST_SCRIPT" > "$T/dns-up.sh"
+bash "$T/dns-up.sh"; rc=$?
+ok "dns_rules_up из служебного скрипта: код 0, без unbound variable" '(( rc == 0 ))'
+sed -e "s|/var/lib/awg2/rudirect|$T/rud|g" -e "s|/etc/awg2/rudirect|$T/rudusr|g" -e "s|/var/log/awg2-rudirect.log|$T/rud.log|g" "$RUDIRECT_SCRIPT" > "$T/rud-off.sh"
+bash "$T/rud-off.sh" off; rc=$?
+ok "rudirect_run off из служебного скрипта: код 0, без unbound variable" '(( rc == 0 ))'
+ok "служба и таймер доменов записаны" \
+  'grep -qx "awg2-rudirect-update-domains.service" "$T/units.list" && grep -qx "awg2-rudirect-update-domains.timer" "$T/units.list"'
+printf 'ON=1\n' > "$T/rud/rudirect.conf"
+ipset create awg2-ru hash:net -exist
+bash "$T/rud-off.sh" domains; rc=$?
+ok "rudirect_run domains из служебного скрипта: код 0" '(( rc == 0 ))'
+echo "── Порядок включения/выключения: dnsmasq и DNAT ──"
+LOG="$T/order.log"; : > "$LOG"
+RUDIRECT_SCRIPT="$T/fake-rud.sh"; printf '#!/bin/bash\nexit 0\n' > "$RUDIRECT_SCRIPT"; chmod +x "$RUDIRECT_SCRIPT"
+RUDIRECT_DIR="$T/rud2"; RUDIRECT_CONF="$RUDIRECT_DIR/rudirect.conf"; RUDIRECT_USER="$T/user"
+remove_unit() { :; }; _rudirect_emit() { :; }; need_cmds() { return 0; }
+server_exists() { return 0; }; rublock_on() { return 1; }; _rud_log() { :; }
+dns_installed() { return 0; }
+_real_dm_down=$(declare -f dnsmasq_down)   # настоящая — до подмены стабом
+dnsmasq_up() { echo dnsmasq_up >> "$LOG"; }
+dnsmasq_down() { echo dnsmasq_down >> "$LOG"; }
+dns_rules_down() { echo dns_rules_down >> "$LOG"; }
+dns_rules_up() { echo dns_rules_up >> "$LOG"; }
+rudirect_abroad() { return 1; }
+_saved_ok=$(declare -f ok)
+ok() { :; }                       # UI-вызовы внутри enable/disable
+rudirect_enable
+eval "$_saved_ok"
+ok "включение: dnsmasq_up раньше переключения DNAT" '[[ "$(tr "\n" " " < "$LOG")" == "dnsmasq_up dns_rules_down dns_rules_up " ]]'
+: > "$LOG"
+ok() { :; }
+rudirect_disable
+eval "$_saved_ok"
+ok "выключение: DNAT на dnscrypt раньше остановки dnsmasq" '[[ "$(tr "\n" " " < "$LOG")" == "dns_rules_down dns_rules_up dnsmasq_down " ]]'
+ok "выключение: флаг «РФ напрямую» снят" '! grep -qx "ON=1" "$RUDIRECT_CONF"'
+echo "── Остановка dnsmasq: юнит и конфиг не остаются ──"
+eval "$_real_dm_down"             # вернуть настоящую функцию после стаба
+remove_unit() { echo "remove_unit $*" >> "$LOG"; }
+DNSMASQ_CONF="$T/dm.conf"; : > "$DNSMASQ_CONF"
+DNSMASQ_UNIT=awg2-dnsmasq.service; DNSMASQ_SET4=awg2-dom-x
+dnsmasq_down
+ok "dnsmasq_down снимает юнит awg2-dnsmasq и конфиг" \
+  'grep -q "remove_unit awg2-dnsmasq.service" "$LOG" && [[ ! -e "$DNSMASQ_CONF" ]]'
+echo "── Правка списков: restart только при смене доменов ──"
+RUDIRECT_DIR="$T/rud3"; RUDIRECT_CONF="$RUDIRECT_DIR/rudirect.conf"; RUDIRECT_USER="$T/user3"
+mkdir -p "$RUDIRECT_USER"; echo "example.com" > "$RUDIRECT_USER/direct.list"; _rud_set ON 1
+DNSMASQ_CONF="$T/dm3.conf"; DNSMASQ_SET4=awg2-dom-chg
+dnsmasq_write_conf
+LOG="$T/restart.log"; : > "$LOG"
+dnsmasq_healthy() { return 0; }
+dnsmasq_up() { echo up >> "$LOG"; }
+dnsmasq_refresh
+ok "домены не менялись — dnsmasq не перезапускается" '[[ ! -s "$LOG" ]]'
+echo "5.6.7.8" >> "$RUDIRECT_USER/direct.list"
+dnsmasq_refresh
+ok "добавили только IP — dnsmasq не перезапускается" '[[ ! -s "$LOG" ]]'
+echo "example.org" >> "$RUDIRECT_USER/direct.list"
+dnsmasq_refresh
+ok "добавили домен — ровно один перезапуск" '[[ "$(grep -c up "$LOG")" == 1 ]]'
+_rud_set ON 0; ipset destroy "$DNSMASQ_SET4" 2>/dev/null || true
+echo "── Сторож: заглохшие таймеры heal и domains ──"
+RUDIRECT_DIR="$T/wd"; RUDIRECT_CONF="$RUDIRECT_DIR/rudirect.conf"; mkdir -p "$RUDIRECT_DIR"; printf 'ON=1\n' > "$RUDIRECT_CONF"
+LOG="$T/wd.log"; : > "$LOG"
+rudirect_on() { return 0; }
+timer_heal() { echo "heal $*" >> "$LOG"; }
+systemctl() { echo "systemctl $*" >> "$LOG"; }
+touch -d '-4 hours' "$RUDIRECT_DIR/heal" "$RUDIRECT_DIR/domains"
+rudirect_watchdog
+ok "заглохшие heal и domains перезапущены" \
+  'grep -q "heal awg2-rudirect-update.timer" "$LOG" && grep -q "heal awg2-rudirect-update-domains.timer" "$LOG"'
+ok "домены: служба таймера тоже запущена" 'grep -q "systemctl start --no-block awg2-rudirect-update-domains.service" "$LOG"'
+: > "$LOG"
+touch "$RUDIRECT_DIR/heal" "$RUDIRECT_DIR/domains"
+rudirect_watchdog
+ok "живые таймеры сторож не трогает" '[[ ! -s "$LOG" ]]'
+echo "── Сборка dnsmasq без ipset: домены только серверным резолвом ──"
+mkdir -p "$T/fakebin"
+printf '#!/bin/bash\necho "Dnsmasq version 2.91  Copyright"\necho "Compile time options: IPv6 DHCP no-Lua TFTP conntrack nftset"\n' > "$T/fakebin/dnsmasq"
+chmod +x "$T/fakebin/dnsmasq"
+PATH="$T/fakebin:$PATH" dnsmasq_can_ipset; rc=$?
+ok "сборка без ipset распознана" '(( rc != 0 ))'
+PATH="$T/fakebin:$PATH" dnsmasq_wanted; rc=$?
+ok "без ipset dnsmasq не нужен (цель — dnscrypt)" '(( rc != 0 ))'
+out=$(PATH="$T/fakebin:$PATH" dnsmasq_mode)
+ok "режим доменов без ipset — no-ipset" '[[ "$out" == no-ipset ]]'
+ok "рабочая сборка с ipset распознана" 'dnsmasq_can_ipset'
+unit_active() { return 0; }
+out=$(dnsmasq_mode)
+ok "режим доменов с ipset и живой службой — dnsmasq" '[[ "$out" == dnsmasq ]]'
+ok "rudirect_units перечисляет пять юнитов" '[[ "$(rudirect_units | wc -w)" == 5 ]]'
+RUDIRECT_USER="$T/user3"
+out=$(_rud_dom_hosts | tr "\n" " ")
+ok "резолв домена включает www-поддомен: $out" '[[ "$out" == *"www.example.com"* ]]'
+elif [[ "$PART" == order ]]; then
+echo "── A2: при включении «РФ напрямую» правило раньше метки ──"
+OLOG="$T/a2.log"; : > "$OLOG"; RULE_ADDED=0
+ip() {
+  case "$1 $2" in
+    "rule show") (( RULE_ADDED )) && printf '90:\tfrom all fwmark 0x52550000/0xffff0000 lookup main\n' ;;
+    "rule add") RULE_ADDED=1; echo "ip rule add $*" >> "$OLOG" ;;
+    "-4 route") echo "default via 203.0.113.1 dev eth0" ;;
+    *) : ;;
+  esac
+}
+iptables() {
+  [[ " $* " == *" -C "* ]] && return 1
+  [[ " $* " == *" -I "* ]] && echo "iptables $*" >> "$OLOG"
+  return 0
+}
+_rud_rules_up
+first_ip=$(grep -n "ip rule add" "$OLOG" | head -1 | cut -d: -f1)
+first_mark=$(grep -n -- "--set-xmark" "$OLOG" | head -1 | cut -d: -f1)
+ok "ip rule добавлено раньше первой метки (A2)" '[[ -n "$first_ip" && -n "$first_mark" && "$first_ip" -lt "$first_mark" ]]'
+echo "── A3/A4: юниты tun2socks и сторожа ──"
+ok "tun2socks: остановка службы не снимает правила (нет ExecStopPost stop)" '! grep -q "T2S_ROUTING_SCRIPT stop" "$LIB"'
+write_unit() { cat > "$T/unit.$1"; }
+TUNFAIL_SCRIPT="$T/tunfail.sh"
+_tunfail_emit
+ok "сторож при загрузке стартует до awg0" \
+  'grep -q "Before=awg-quick@awg0.service" "$T/unit.awg2-tunfail.service"'
+echo "── systemd-networkd: сторонние правила и маршруты не удаляются ──"
+if command -v networkctl &>/dev/null; then
+  NETWORKD_KEEP_CONF="$T/networkd.conf"; NDLOG="$T/nd.log"; : > "$NDLOG"
+  systemctl() {
+    case "$1 $2" in
+      "is-active --quiet") return 0 ;;
+      "restart systemd-networkd") echo restart >> "$NDLOG" ;;
+    esac
+    return 0
+  }
+  networkd_keep_rules
+  ok "drop-in записан, networkd перезапущен" \
+    'grep -qx "ManageForeignRoutingPolicyRules=no" "$NETWORKD_KEEP_CONF" && grep -qx "ManageForeignRoutes=no" "$NETWORKD_KEEP_CONF" && grep -qx restart "$NDLOG"'
+  : > "$NDLOG"; networkd_keep_rules
+  ok "повторный вызов сеть не трогает" '[[ ! -s "$NDLOG" ]]'
+  NETWORKD_KEEP_CONF="$T/nd2.conf"; systemctl() { return 1; }
+  networkd_keep_rules
+  ok "networkd не активен — drop-in не пишется" '[[ ! -e "$T/nd2.conf" ]]'
+else
+  echo "  ПРОПУСК networkd: нет networkctl"
+fi
+echo "── TURN: команды профилей ──"
+TURN_BIN_DIR=/opt/awg2-turn
+TURN_STATE="$T/turn.state"; : > "$TURN_STATE"; turn_set public_ip 1.2.3.4
+ok "варианты TURN: srtp wdtt csqtt" '[[ "$(turn_variants)" == "srtp wdtt csqtt" ]]'
+ok "srtp: exec с -srtp и журналом" \
+  '[[ "$(_turn_exec srtp 56001 51820)" == *"-srtp -logfile /var/log/awg2-turn-srtp.log" ]]'
+ok "wdtt: exec со встроенным WG (порт 56011)" \
+  '[[ "$(_turn_exec wdtt 56004 51820)" == *"-wg-port 56011"* ]]'
+ok "csqtt: exec с панелью (56012) и публичным адресом" \
+  '[[ "$(_turn_exec csqtt 56005 51820)" == *"--web-port 56012"* && "$(_turn_exec csqtt 56005 51820)" == *"--public-ip 1.2.3.4"* ]]'
+ok "порты профилей по умолчанию" '[[ "$(turn_port srtp)" == 56001 && "$(turn_port wdtt)" == 56004 && "$(turn_port csqtt)" == 56005 ]]'
+printf 'srtp_port=56101\npublic_ip=1.2.3.4\n' > "$TURN_STATE"
+ok "порт профиля из состояния" '[[ "$(turn_port srtp)" == 56101 ]]'
+echo "── TURN: ссылка автоподключения iOS ──"
+CLIENT_DIR="$T"; printf '[Interface]\nPrivateKey = aaa=\nAddress = 10.17.203.2/24\nDNS = 1.1.1.1\n[Peer]\nPublicKey = bbb=\nPresharedKey = ccc=\nAllowedIPs = 0.0.0.0/0\n' > "$T/client1_awg3.conf"
+: > "$TURN_STATE"; turn_set public_ip 1.2.3.4
+link=$(turn_link_ios srtp client1 "https://vk.ru/call/join/x")
+ok "ссылка iOS начинается с vkturnproxy://import?data=" '[[ "$link" == "vkturnproxy://import?data="* ]]'
+dec=$(python3 -c "import base64,sys,json;s=sys.argv[1].split('data=')[1];s+='='*(-len(s)%4);print(json.dumps(json.loads(base64.urlsafe_b64decode(s))))" "$link" 2>/dev/null)
+ok "в ссылке адрес TURN, VK-ссылка и ключи" '[[ "$dec" == *"1.2.3.4:56001"* && "$dec" == *"vk.ru/call/join/x"* && "$dec" == *"aaa="* ]]'
+echo "── TURN: клиент — только srtp, пользователи wdtt/csqtt отдельно ──"
+TURN_DIR="$T/turn"; TURN_WG_CLIENTS="$T/turn-wg/clients"; mkdir -p "$TURN_WG_CLIENTS"
+printf 'PRIV=x\nPUB=p\nADDR=10.97.0.2\nWDTT_PASS=abc\nCSQTT_PASS=def\nLINK_PROFILE=csqtt\nLINK=x\nLINK_AUTO=1\n' > "$TURN_WG_CLIENTS/iph"
+turn_migrate
+ok "миграция: с клиента сняты WDTT_PASS/CSQTT_PASS и wdtt/csqtt-ссылка" \
+  '! grep -qE "^(WDTT_PASS|CSQTT_PASS|LINK|LINK_PROFILE|LINK_AUTO)=" "$TURN_WG_CLIENTS/iph"'
+ok "turn_wg_link из клиента — только srtp (wdtt — отказ)" '! turn_wg_link wdtt iph "https://vk.ru/x" 2>/dev/null'
+ok "turn_link_user: iOS-ссылка csqtt по паролю (без WG-ключей)" \
+  '[[ "$(turn_link_user csqtt def "https://vk.ru/x" 1.2.3.4 2>/dev/null)" == vkturnproxy://* ]]'
 elif [[ "$PART" == wgobf6 ]]; then
 echo "── WG + обфускатор: правила IPv6 в туннеле — настоящие iptables и ip6tables ──"
 ip6tables -t nat -S POSTROUTING &>/dev/null || { echo "ПРОПУСК wgobf6: нет ip6tables с таблицей nat"; exit 0; }

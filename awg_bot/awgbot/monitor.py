@@ -137,6 +137,25 @@ async def _wgobf_watched(notes: dict[str, str], now: int) -> list[dict] | None:
     return out
 
 
+async def _turn_wg_watched(notes: dict[str, str], now: int) -> list[dict] | None:
+    """Клиенты TURN (обычный WG) с #ping под ключом «turnwg:имя». Заметки
+    удалённых — прочь. Нет ответа awg2 — None: состояние этих клиентов не
+    трогаем (иначе тот же офлайн дал бы второе 🔴)."""
+    info = await api.data("turn", "wg", "status")
+    if not isinstance(info, dict):
+        return None
+    rows = info.get("rows") or []
+    alive = {store.TURNWG + str(c.get("name") or "") for c in rows if isinstance(c, dict) and c.get("name")}
+    _forget_notes("turnwg", {n for n in notes if n.startswith(store.TURNWG) and n not in alive})
+    out = []
+    for c in rows:
+        key = store.TURNWG + str(c.get("name") or "")
+        hs = c.get("handshake")
+        if key in alive and store.MONITOR_TAG in notes.get(key, "").lower() and not c.get("blocked") and hs:
+            out.append({"name": c["name"], "ip": c.get("addr") or "", "handshake": int(hs), "_key": key})
+    return out
+
+
 async def _server_exists() -> bool:
     """Есть ли awg0.conf; при недоступном API — считаем, что нет (не чистим)."""
     info = await api.data("server", "info")
@@ -198,12 +217,15 @@ async def tick(bot: Bot, state: dict[str, dict[str, Any]], primed: bool) -> bool
     # клиентами. Сервер есть, а клиентов ноль (последнего удалили из меню
     # awg2) — чистим, иначе новый клиент с тем же именем унаследует чужое.
     if alive or await _server_exists():
-        _forget_notes("awg", {n for n in notes if n not in alive and not n.startswith(store.WGOBF)})
+        _forget_notes("awg", {n for n in notes if n not in alive and not n.startswith(store.WGOBF)
+                              and not n.startswith(store.TURNWG)})
     now = int(time.time())
     watched, unknown = await _awg_watched([c for c in rows if store.MONITOR_TAG in notes.get(c["name"], "").lower()
                                            and not c.get("blocked")], now)
     wg = await _wgobf_watched(notes, now)
+    tw = await _turn_wg_watched(notes, now)
     watched += wg or []
+    watched += tw or []
     _move_renamed(state, {**{c["name"]: c.get("pub") or "" for c in rows if c["name"] in unknown},
                           **{c.get("_key") or c["name"]: c.get("pub") or "" for c in watched}})
     for c in watched:
@@ -225,7 +247,8 @@ async def tick(bot: Bot, state: dict[str, dict[str, Any]], primed: bool) -> bool
     names = {c.get("_key") or c["name"] for c in watched} | unknown
     # Нет ответа по обфускатору — их состояние остаётся: иначе тот же офлайн-клиент
     # при следующем ответе дал бы второе 🔴
-    for stale in [k for k in state if k not in names and not (wg is None and k.startswith(store.WGOBF))]:
+    for stale in [k for k in state if k not in names and not (wg is None and k.startswith(store.WGOBF))
+                  and not (tw is None and k.startswith(store.TURNWG))]:
         state.pop(stale)
     store.save(store.MONITOR, state)
     return True

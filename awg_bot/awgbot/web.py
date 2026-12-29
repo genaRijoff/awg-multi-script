@@ -258,20 +258,17 @@ class Access:
         self.nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
 
     def refresh(self) -> None:
-        # Время, размер и inode: два изменения в один тик часов не сливаются
-        try:
-            st = CONF.stat()
-            ck: tuple = (st.st_mtime_ns, st.st_size, st.st_ino)
-        except OSError:
-            ck = ()
+        # Режим читаем каждый раз (конфиг крошечный): две записи одной длины
+        # (all→vpn) в один тик часов по stat не различить. Сети кэшируем по stat.
+        mode = read_conf().get("WEB_ACCESS", "all")
         try:
             st = NETS_FILE.stat()
             nk: tuple = (st.st_mtime_ns, st.st_size, st.st_ino)
         except OSError:
             nk = ()
-        if (ck, nk) == self.key:
+        key = (mode, nk)
+        if key == self.key:
             return
-        mode = read_conf().get("WEB_ACCESS", "all")
         nets = []
         if mode in ("ip", "vpn") and nk:
             try:
@@ -282,7 +279,7 @@ class Access:
                         continue
             except OSError:
                 pass
-        self.key, self.mode, self.nets = (ck, nk), mode if mode in ("ip", "vpn") else "all", nets
+        self.key, self.mode, self.nets = key, mode if mode in ("ip", "vpn") else "all", nets
 
     def allowed(self, raw: str | None) -> bool:
         self.refresh()

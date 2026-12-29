@@ -116,6 +116,38 @@ async def _page(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
     await list_screen(cb, int(arg) if arg.isdigit() else 0)
 
 
+# Метка сервера TURN в списке клиентов и сбор строк TURN (SRTP-клиенты + пользователи wdtt/csqtt)
+TURN_SFX = {"srtp": "(SRTP)", "wdtt": "(WDTT)", "csqtt": "(csqtt)"}
+
+
+async def turn_servers() -> list[tuple[str, str]]:
+    """Доступные серверы для создания клиента: awg всегда; TURN — если установлен/включён."""
+    d = (await api.call("turn", "status")).data or {}
+    out: list[tuple[str, str]] = [("awg", "🖥 AWG (awg0)")]
+    for p, l in (("srtp", "📡 TURN SRTP"), ("wdtt", "📡 TURN WDTT"), ("csqtt", "📡 TURN csqtt")):
+        if d.get(p + "_installed") or d.get(p + "_enabled"):
+            out.append((p, l))
+    return out
+
+
+async def turn_rows() -> list[dict]:
+    out: list[dict] = []
+    tw = await api.call("turn", "wg", "status")
+    if tw.ok and isinstance(tw.data, dict):
+        for r in (tw.data.get("rows") or []):
+            nm = str(r.get("name") or "")
+            if nm:
+                out.append({"name": nm, "srv": "srtp", "cb": f"turn:v:{nm}", "online": bool(r.get("handshake"))})
+    for v in ("wdtt", "csqtt"):
+        u = await api.call("turn", "users", v)
+        if u.ok and isinstance(u.data, dict):
+            for r in (u.data.get("rows") or []):
+                pw = str(r.get("password") or "")
+                if pw:
+                    out.append({"name": str(r.get("name") or pw), "srv": v, "cb": f"turn:uv:{v}|{pw}", "online": False})
+    return out
+
+
 async def list_screen(target: ui.Target, page: int = 0) -> None:
     r = await api.call("clients", "list")
     if not r.ok or not isinstance(r.data, list):
@@ -124,26 +156,31 @@ async def list_screen(target: ui.Target, page: int = 0) -> None:
     mode = store.setting("clients_sort", "activity")
     good, odd = usable(r.data)
     rows: list[dict] = sort_rows(good, mode)
-    online = sum(1 for c in rows if c.get("online"))
-    blocked = sum(1 for c in rows if c.get("blocked"))
-    expired = sum(1 for c in rows if expired_block(c))
-    pages = max(1, (len(rows) + PAGE - 1) // PAGE)
-    page = min(max(page, 0), pages - 1)
-    text = (f"<b>👥 Клиенты: {len(rows)}</b> · 🟢 {online} онлайн"
-            + (f" · 🚫 {blocked} заблок." if blocked else "")
-            + ("\n\nКлиентов пока нет." if not rows else
-               f"\nСортировка: {SORTS.get(mode, mode)}\n\n🟢 онлайн · ⚪️ офлайн · 🚫 заблокирован · 🔔 мониторинг")
-            + odd_note(odd))
+    trows = await turn_rows()
     notes = store.notes()
-    buttons: list[ui.Button] = []
-    for c in rows[page * PAGE:(page + 1) * PAGE]:
+    # Единый список: сначала awg (сортировка), затем клиенты/пользователи TURN
+    entries: list[ui.Button] = []
+    for c in rows:
         bell = " 🔔" if store.MONITOR_TAG in notes.get(c["name"], "").lower() else ""
         label = f"{icon(c)} {c['name'] or '(без имени)'}{bell}"
-        # По активности — и давность, если влезает в полстроки
         if mode == "activity" and c.get("handshake") and not c.get("blocked"):
             with_ago = f"{label} · {ui.fmt_dur(c.get('ago'))}"
             label = with_ago if ui.width(with_ago) <= ui.WIDE else label
-        buttons.append((label, act.data("v", c["name"])))
+        entries.append((label, act.data("v", c["name"])))
+    for t in trows:
+        entries.append((f"{'🟢' if t['online'] else '⚪️'} {t['name']} {TURN_SFX[t['srv']]}", t["cb"]))
+    online = sum(1 for c in rows if c.get("online")) + sum(1 for t in trows if t["online"])
+    blocked = sum(1 for c in rows if c.get("blocked"))
+    expired = sum(1 for c in rows if expired_block(c))
+    total = len(entries)
+    pages = max(1, (total + PAGE - 1) // PAGE)
+    page = min(max(page, 0), pages - 1)
+    text = (f"<b>👥 Клиенты: {total}</b> · 🟢 {online} онлайн"
+            + (f" · 🚫 {blocked} заблок." if blocked else "")
+            + ("\n\nКлиентов пока нет." if not total else
+               f"\nСортировка: {SORTS.get(mode, mode)}\n\n🟢 онлайн · ⚪️ офлайн · 🚫 заблокирован · 🔔 мониторинг\n"
+               + ("Метка у TURN-клиента — сервер: (SRTP), (WDTT), (csqtt)" if trows else ""))
+            + odd_note(odd))
     nav: list[ui.Button] = []
     if page > 0:
         nav.append((f"◀️ Стр. {page}", act.data("p", str(page - 1))))
@@ -151,10 +188,10 @@ async def list_screen(target: ui.Target, page: int = 0) -> None:
         nav.append((f"Стр. {page + 2} ▶️", act.data("p", str(page + 1))))
     other = "name" if mode == "activity" else "activity"
     await ui.render(target, text, ui.kb(
-        buttons, nav,
+        entries[page * PAGE:(page + 1) * PAGE], nav,
         ("➕ Добавить", act.data("add")),
-        ("➕ Несколько", act.data("bulk")),
-        (f"🔃 {SORTS[other].capitalize()}", act.data("sort", other)) if len(rows) > 1 else None,
+        ("➕ Несколько (awg)", act.data("bulk")),
+        (f"🔃 {SORTS[other].capitalize()}", act.data("sort", other)) if total > 1 else None,
         ("📊 Трафик", act.data("activity")) if rows else None,
         ("📦 Экспорт zip", act.data("export")) if rows else None,
         ("🗑 Удалить…", act.data("dsel")) if rows else None,
@@ -1161,9 +1198,66 @@ async def _route_set(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
 # ── Новый клиент ──────────────────────────────────────────
 @act("add")
 async def _add(cb: CallbackQuery, state: FSMContext, arg: str) -> None:
-    await state.update_data(newcl={})
-    await ask.ask(cb, state, "cl_add", "<b>➕ Новый клиент</b>\nИмя: латиница, цифры, _ и -, до 32 символов.",
-                  "cl", [("🎲 Случайное имя", act.data("addrnd"))])
+    servers = await turn_servers()
+    if len(servers) > 1:
+        await ui.render(cb, "<b>➕ Новый клиент</b>\n\nНа каком сервере создаём?",
+                        ui.kb(*[(l, act.data("addsrv", p)) for p, l in servers],
+                              ("👥 Несколько (awg)", act.data("bulk")), ui.back()))
+        return
+    await _addsrv(cb, state, servers[0][0])
+
+
+@act("addsrv")
+async def _addsrv(cb: CallbackQuery, state: FSMContext, s: str) -> None:
+    if s == "awg":
+        await state.update_data(newcl={})
+        await ask.ask(cb, state, "cl_add", "<b>➕ Новый клиент (AWG)</b>\nИмя: латиница, цифры, _ и -, до 32 символов.",
+                      "cl", [("🎲 Случайное имя", act.data("addrnd"))])
+        return
+    await ask.ask(cb, state, "cl_turnname", f"<b>➕ TURN {esc(s.upper())}</b>\nИмя: латиница, цифры, _ и -, до 32.",
+                  act.data("add"), s=s)
+
+
+@ask.on("cl_turnname")
+async def _turn_name(msg: Message, state: FSMContext, ctx: ask.Ctx) -> None:
+    s, name = ctx["s"], ask.text_of(msg)
+    if not NAME_RE.fullmatch(name):
+        await ask.retry(msg, state, ctx, "Имя: латиница, цифры, _ и -, до 32 символов")
+        return
+    if s == "srtp":
+        r = await api.call("turn", "wg", "add", name)
+        if not r.ok:
+            await ask.retry(msg, state, ctx, r.message)
+            return
+        await ask.ask(msg, state, "cl_turnvk",
+                      f"<b>TURN SRTP · {esc(name)}</b>\nСсылка на звонок VK (https://vk.ru/call/join/…) — "
+                      "соберу ссылку-конфиг; «-», чтобы пропустить.",
+                      act.data("add"), s=s, name=name)
+        return
+    r = await api.call("turn", "user-add", s, name, "0")
+    if not r.ok or not isinstance(r.data, dict):
+        await ask.retry(msg, state, ctx, r.message)
+        return
+    pw = str(r.data.get("password") or "")
+    await ui.render(msg, f"✅ Пользователь <b>{esc(name)}</b> ({esc(s)}) создан.",
+                    ui.kb(("📱 К пользователю", f"turn:uv:{s}|{pw}"),
+                          ("🔗 Ссылка и QR", f"turn:uios:{s}|{pw}"), ("👥 К списку", "cl")))
+
+
+@ask.on("cl_turnvk")
+async def _turn_vk(msg: Message, state: FSMContext, ctx: ask.Ctx) -> None:
+    name, vk = ctx["name"], ask.text_of(msg).strip()
+    if vk and vk != "-":
+        if not (vk.startswith(("http://", "https://")) and not vk.startswith("vkturnproxy://")):
+            await ask.retry(msg, state, ctx, "Нужна ссылка на звонок VK (https://vk.ru/call/join/…) или «-»")
+            return
+        r = await api.call("turn", "wg", "link", "srtp", name, vk)
+        if not r.ok:
+            await ask.retry(msg, state, ctx, r.message)
+            return
+    await ui.render(msg, f"✅ TURN SRTP-клиент <b>{esc(name)}</b> создан.\n\n"
+                    "<i>Ссылка-конфиг и QR — в карточке (📱).</i>",
+                    ui.kb(("📱 К клиенту", f"turn:v:{name}"), ("👥 К списку", "cl")))
 
 
 async def _add_expire(target: ui.Target, state: FSMContext, name: str) -> None:

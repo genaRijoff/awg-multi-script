@@ -79,6 +79,9 @@ main() {
   base_deps
   helpers_refresh || true
   expire_watchdog || true
+  dnsmasq_ensure || true   # после обновления/перезагрузки: режим включён, а службы нет
+  networkd_keep_rules || true   # networkd не должен снимать наши правила и маршруты
+  turn_migrate || true     # разовая миграция TURN: клиент — только srtp, без паролей wdtt/csqtt
 
   case "${1:-}" in
     --status) do_status; exit 0 ;;

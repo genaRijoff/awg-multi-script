@@ -143,6 +143,7 @@ do_status() {
   echo -e "  Xray      : $(_tun_state xray_is_up "$XRAY_CONF")"
   echo -e "  tun2socks : $(_tun_state t2s_is_up "$T2S_CONF")"
   echo -e "  Exit-ноды : $(_tun_state exits_is_up "$EXITS_DIR"/awg-exit-*.conf)"
+  echo -e "  TURN      : $(_turn_diag_line)"
   echo -e "  Каскад    : $(cascade_state_line)"
   echo -e "  DNS       : $(dns_state_line)"
   wgobf_installed && echo -e "  WG+обф.   : $(wgobf_running && echo -e "${G}● работает${N}" || echo -e "${R}○ не работает${N}")"
@@ -185,13 +186,25 @@ do_diag_menu() {
 # Ничего не меняет — только читает.
 DIAG_FWD="/proc/sys/net/ipv4/ip_forward"
 diag_route() {  # клиент адрес
-  local name="${1:-}" addr="${2:-}" row cip orig host ips=() ip kind dev note out mark tun xo eg lost
+  local name="${1:-}" addr="${2:-}" row cip orig="" host ips=() ip kind dev note out mark tun xo dom cif eg lost
   server_exists || { err "Сервер не создан"; return 1; }
   row=$(clients_tsv | awk -F'\t' -v n="$name" '$1 == (n "") {print; exit}')
-  [[ -n "$row" ]] || { err "Клиента $name нет"; return 1; }
-  # Через «|»: подряд идущие табы read схлопнул бы, и пустой срок сдвинул бы колонки
-  IFS='|' read -r _ _ cip _ orig _ <<< "${row//$'\t'/|}"
-  cip="${orig:-$cip}"; cip="${cip%%,*}"; cip="${cip%%/*}"; cip="${cip//[[:space:]]/}"
+  if [[ -n "$row" ]]; then
+    # Через «|»: подряд идущие табы read схлопнул бы, и пустой срок сдвинул бы колонки
+    IFS='|' read -r _ _ cip _ orig _ <<< "${row//$'\t'/|}"
+    cip="${orig:-$cip}"; cip="${cip%%,*}"; cip="${cip%%/*}"; cip="${cip//[[:space:]]/}"
+  else
+    # Клиент TURN (wgturn0/wdtt0/csqtt1) — не в awg0, резолвим по общему списку
+    cip=$(all_clients_name_ip | awk -F'|' -v n="$name" '$1 == (n "") {print $2; exit}')
+    [[ -n "$cip" ]] || { err "Клиента $name нет"; return 1; }
+  fi
+  # Интерфейс, с которого приходит трафик клиента (для маршрутного запроса): awg0 или TURN
+  cif="$AWG_IF"
+  case "$cip" in
+    10.97.*) cif="$TURN_WG_IF" ;;
+    10.66.66.*) cif="$TURN_WDTT_IF" ;;
+    10.66.67.*) cif="$TURN_CSQTT_IF" ;;
+  esac
   host="${addr//[[:space:]]/}"; host="${host,,}"
   host="${host#*://}"; host="${host%%/*}"; host="${host%%\?*}"
   [[ "$host" == *:* && "$host" != *:*:* ]] && host="${host%%:*}"
@@ -207,7 +220,7 @@ diag_route() {  # клиент адрес
   eg=$(egress_addr); lost=0
   if egress_lost; then lost=1; fi
   for ip in "${ips[@]}"; do
-    kind="" dev="" note="" mark=""
+    kind="" dev="" note="" mark="" dom=""
     if [[ -n "$orig" ]]; then
       kind=blocked note="клиент заблокирован (срок или лимит трафика) — его трафик не идёт никуда"
     elif vkblock_on && ipset test "$VKBLOCK_SET" "$ip" &>/dev/null; then
@@ -216,9 +229,13 @@ diag_route() {  # клиент адрес
       kind=drop note="сеть России — клиенту отказ («РФ мимо VPN»): её пускают мимо туннеля"
     else
       rudirect_on && ipset test "$RUDIRECT_SET" "$ip" &>/dev/null && mark="${RUDIRECT_MARK%%/*}"
+      # Домены direct.list, адреса которых наполняет dnsmasq (отдельный набор)
+      if [[ -z "$mark" ]] && rudirect_on && ipset test "$DNSMASQ_SET4" "$ip" &>/dev/null; then
+        mark="${RUDIRECT_MARK%%/*}"; dom=1
+      fi
       if ! ip link show "$AWG_IF" &>/dev/null; then
         kind=none note="awg0 не поднят — проверить маршрут нельзя"
-      elif ! out=$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" ${mark:+mark "$mark"} 2>&1); then
+      elif ! out=$(ip -4 route get "$ip" from "$cip" iif "$cif" ${mark:+mark "$mark"} 2>&1); then
         if [[ "$(cat "$DIAG_FWD" 2>/dev/null)" == 0 ]]; then
           kind=none note="пересылка пакетов на сервере выключена (ip_forward) — «Сервер → Починить»"
         elif (( lost )) && [[ "$out" == *"ermission denied"* || "$out" == *rohibit* ]]; then
@@ -245,9 +262,11 @@ diag_route() {  # клиент адрес
               && note+=" (балансировка: соединения делятся между нодами)" ;;
           *)
             if [[ -n "$mark" ]] && _rud_rpf_strict "$dev" \
-                 && [[ "$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" 2>/dev/null)" != *" dev $dev "* ]]; then
+                 && [[ "$(ip -4 route get "$ip" from "$cip" iif "$cif" 2>/dev/null)" != *" dev $dev "* ]]; then
               # Без метки клиент идёт в туннель: обратный путь — туда же, ответ на $dev отбросят
               kind=none note="сеть России, но ответы отбросит строгий rp_filter на $dev — «РФ напрямую → Починить»"
+            elif [[ -n "$mark" && -n "$dom" ]]; then
+              kind=rudirect note="напрямую с сервера — домен из «РФ напрямую» (dnsmasq)"
             elif [[ -n "$mark" ]] && rudirect_tg_on && _antiscan_covers <(_rud_tg_nets) "$ip"; then
               kind=rudirect note="напрямую с сервера — Telegram («Telegram напрямую»)"
             elif [[ -n "$mark" ]]; then kind=rudirect note="напрямую с сервера — сеть России («РФ напрямую»)"
