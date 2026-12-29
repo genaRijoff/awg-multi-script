@@ -46,10 +46,11 @@ tunnels_remove_all() {
   for n in $(exits_nodes); do systemctl disable --now "awg-quick@awg-exit-$n" &>/dev/null || true; done
   remove_unit awg-warp.service awg-usque.service awg-warp-healthcheck.timer awg-warp-healthcheck.service \
     "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" awg-xray-rugeo.timer awg-xray-rugeo.service \
-    "$T2S_UNIT" "$EXITS_UNIT" "$EXITS_HEALTH_TIMER" "$EXITS_HEALTH_UNIT" awg-dns-persist.service awg-dns-healthcheck.timer awg-dns-healthcheck.service
+    "$T2S_UNIT" "$EXITS_UNIT" "$EXITS_HEALTH_TIMER" "$EXITS_HEALTH_UNIT" awg-dns-persist.service awg-dns-healthcheck.timer awg-dns-healthcheck.service "$DNSMASQ_UNIT"
   cascade_uninstall quiet
   if [[ -f "$DNS_PROXY_STATE" ]]; then
     dns_rules_down
+    dnsmasq_down
     fw_saved_forget "$DNS_TAG"
     ufw_delete_matching "$DNS_TAG"
     systemctl disable --now dnscrypt-proxy.service dnscrypt-proxy.socket &>/dev/null || true
@@ -154,6 +155,8 @@ _uninstall_run() {  # del_* — из uninstall_all
   rm -f /usr/local/bin/awg-nat-apply.sh /etc/network/if-pre-up.d/iptables-nat
   info "Туннели..."
   tunnels_remove_all
+  turn_remove &>/dev/null || true
+  rm -f "$NETWORKD_KEEP_CONF"
   info "Модуль ядра и утилиты..."
   kfix_remove
   if command -v dkms &>/dev/null; then

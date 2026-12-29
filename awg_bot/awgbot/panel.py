@@ -33,7 +33,7 @@ from .sections import wgobf
 ALLOWED = {"status", "version", "server", "module", "clients", "client", "mimicry", "diag", "backup",
            "tunnels", "warp", "xray", "t2s", "exits", "cascade", "dns", "wgobf", "update", "log", "bot",
            "cert", "uninstall", "traffic", "antiscan", "vkblock", "rublock", "smtpblock", "egress",
-           "amnezia", "country", "entry", "rudirect"}
+           "amnezia", "country", "entry", "rudirect", "turn"}
 # backup create auto — ротация автобэкапов: «auto 1» стёр бы все, кроме одного;
 # log web — журнал входов веб-панели (адреса, введённые логины), как раздел «Веб-панель» в боте
 OWNER_ONLY = (("uninstall",), ("bot", "uninstall"), ("bot", "webapp", "port"), ("cert", "issue"),
@@ -41,7 +41,14 @@ OWNER_ONLY = (("uninstall",), ("bot", "uninstall"), ("bot", "webapp", "port"), (
               # Пароль бэкапов — как и автобэкап, у владельца; выдача файла — только через /api/send и /api/download
               ("backup", "key", "set"), ("backup", "key", "clear"), ("backup", "pack"),
               # Перенос из Amnezia подменяет сервер целиком — как и удаление Тулзы, только владельцу
-              ("amnezia", "migrate"), ("amnezia", "revert"), ("amnezia", "remove"))
+              ("amnezia", "migrate"), ("amnezia", "revert"), ("amnezia", "remove"),
+              # TURN-транспорт: установка бинарей и открытие портов — владельцу
+              ("turn", "install"), ("turn", "on"), ("turn", "off"), ("turn", "restart"),
+              ("turn", "port"), ("turn", "remove"), ("turn", "setip"), ("turn", "mode"),
+              ("turn", "backend"),
+              ("turn", "wg", "up"), ("turn", "wg", "down"), ("turn", "wg", "port"),
+              ("turn", "wg", "add"), ("turn", "wg", "del"), ("turn", "wg", "rename"), ("turn", "wg", "use"),
+              ("turn", "wg", "set"), ("turn", "wg", "peer"))
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 MAX_ARGS, MAX_ARG = 32, 4000       # правка всех параметров 3.1 — 23 аргумента
 TIMEOUT_MAX = 900
@@ -368,6 +375,55 @@ def setup(app: web.Application, user_of: UserOf) -> None:
             c["route"] = cls.route_of(c, route_)
             c["exit_choice"] = cls.exit_of(c, route_) if route_.get("kind") == "exits" else None
         info = info or {}
+        # TURN-клиенты (обычный WG) — в общий список; у пар к awg0 отмечаем связку
+        tw = await api.data("turn", "wg", "status", default={}) or {}
+        for x in (tw.get("rows") or []):
+            key = store.TURNWG + str(x.get("name") or "")
+            raw_note = store.note(key)
+            tnote = store.strip_tag(raw_note)
+            rows.append({
+                "name": x.get("name", ""), "ip": x.get("addr", ""), "turn": True, "peer": x.get("peer") or "",
+                "online": bool(x.get("handshake")) and (int(time.time()) - int(x["handshake"]) < 180),
+                "blocked": bool(x.get("blocked")),
+                "exit": x.get("exit") or "off",
+                "entry": x.get("entry") or "",
+                "ago": max(0, int(time.time()) - int(x["handshake"])) if x.get("handshake") else 0,
+                "handshake": int(x.get("handshake") or 0),
+                "note": " · ".join([s for s in [("пара: " + x["peer"]) if x.get("peer") else "", tnote] if s]),
+                "tnote": tnote, "mon": store.MONITOR_TAG in raw_note.lower(),
+                "used": x.get("used") or 0, "limit": x.get("limit") or 0, "expires": x.get("expires") or 0,
+            })
+        pairs = {x.get("peer"): x.get("name") for x in (tw.get("rows") or []) if x.get("peer")}
+        # Пользователи wdtt/csqtt — тоже в общий список: «Обзор» (маршруты трафика),
+        # колонка «Маршрут», «Клиенты». Ключ уникален (uw:pass) — имена могут совпадать.
+        for _v in ("wdtt", "csqtt"):
+            _ud = await api.data("turn", "users", _v, default={}) or {}
+            for u in (_ud.get("rows") or []):
+                _pw = str(u.get("password") or "")
+                if not _pw:
+                    continue
+                _ip = u.get("ip"); _peer = u.get("peer") or ""
+                rows.append({
+                    "name": (u.get("name") or _pw), "key": _v + ":" + _pw, "turn": True, "uw": _v, "pass": _pw,
+                    "ip": "" if _ip in (None, "—") else _ip, "peer": _peer,
+                    "online": False, "blocked": bool(u.get("disabled")), "exit": "off", "entry": "",
+                    "ago": 0, "handshake": 0, "note": ("пара: " + _peer) if _peer else "", "mon": False,
+                    "used": (u.get("down") or 0) + (u.get("up") or 0),
+                    "rx": u.get("down") or 0, "tx": u.get("up") or 0,
+                    "limit": 0, "expires": u.get("expires") or 0,
+                })
+        for c in rows:
+            if c.get("uw"):
+                # Подсети wdtt/csqtt уходят в exit-ноды общим выходом (per-client выбора нет)
+                c["exit_choice"] = "shared" if route_.get("kind") == "exits" else "off"
+                continue
+            if c.get("turn") and route_.get("kind") == "exits":
+                c["route"] = cls.route_of(c, route_)
+                c["exit_choice"] = cls.exit_of(c, route_)
+            p = pairs.get(c.get("name"))
+            if p:
+                c["turn_pair"] = p
+                c["note"] = (c["note"] + " · " if c.get("note") else "") + "TURN-пара: " + p
         return web.json_response({"ok": True, "rows": rows, "route": route_, "profile": info.get("profile") or "",
                                   "sort": store.setting("clients_sort", "activity")})
 
@@ -382,6 +438,32 @@ def setup(app: web.Application, user_of: UserOf) -> None:
     async def _mon(request: web.Request, user: dict, body: dict) -> web.Response:
         return web.json_response({"ok": True}) if store.set_monitored(_name(body), bool(body.get("on"))) else _not_saved()
 
+    # Заметка и мониторинг TURN-клиента обычного WG — под ключом «turnwg:имя»
+    @route("/api/turn/note")
+    async def _turn_note(request: web.Request, user: dict, body: dict) -> web.Response:
+        text = store.strip_tag(str(body.get("text") or "").strip())[:store.NOTE_MAX]
+        key = store.TURNWG + _name(body)
+        if store.monitored(key):
+            text = f"{text[:store.NOTE_MAX - len(store.MONITOR_TAG) - 1]} {store.MONITOR_TAG}".strip()
+        store.set_note(key, text)
+        return web.json_response({"ok": True})
+
+    @route("/api/turn/mon")
+    async def _turn_mon(request: web.Request, user: dict, body: dict) -> web.Response:
+        store.set_monitored(store.TURNWG + _name(body), bool(body.get("on")))
+        return web.json_response({"ok": True})
+
+    # WireGuard-конфиг TURN-клиента (ручной ввод в приложении / импорт по QR)
+    @route("/api/turn/conf")
+    async def _turn_conf(request: web.Request, user: dict, body: dict) -> web.Response:
+        r = await api.call("turn", "wg", "conf", _name(body))
+        if not r.ok or not isinstance(r.data, dict):
+            return _result(r)
+        text = r.data.get("text") or ""
+        png = media.qr_png(text)
+        return web.json_response({"ok": True, "text": text,
+                                  "png": base64.b64encode(png).decode() if png else None})
+
     @route("/api/client/qr")
     async def _qr(request: web.Request, user: dict, body: dict) -> web.Response:
         r = await api.call("client", "conf", _name(body))
@@ -391,6 +473,15 @@ def setup(app: web.Application, user_of: UserOf) -> None:
         png = media.qr_png(text)
         return web.json_response({"ok": True, "text": text, "file": os.path.basename(r.data.get("file") or ""),
                                   "png": base64.b64encode(png).decode() if png else None})
+
+    # QR из произвольного текста (ссылка TURN-клиента и т.п.)
+    @route("/api/qr")
+    async def _qr_any(request: web.Request, user: dict, body: dict) -> web.Response:
+        text = str(body.get("text") or "")
+        if not text or len(text) > 8192:
+            return _bad("Нужен текст")
+        png = media.qr_png(text)
+        return web.json_response({"ok": True, "png": base64.b64encode(png).decode() if png else None})
 
     # Ссылка на конфиг на 5 минут: адрес — тот, по которому админ сам открыл
     # панель (Mini App или веб-панель), без секретного пути

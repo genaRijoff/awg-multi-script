@@ -382,6 +382,7 @@ _restore_tunnels() {  # каталог бэкапа
     _tunfail_units || true
   fi
   rudirect_on && { _rudirect_emit && "$RUDIRECT_SCRIPT" apply; } &>/dev/null
+  dnsmasq_ensure || true   # восстановили домены — поднять службу, если режим включён
   rm -f "$XRAY_STATE"
   [[ -f "$EXITS_STATE" ]] && exits_state_set state inactive
   for n in $(exits_nodes); do systemctl enable --now "awg-quick@awg-exit-$n" &>/dev/null || warn "Нода $n не поднялась"; done

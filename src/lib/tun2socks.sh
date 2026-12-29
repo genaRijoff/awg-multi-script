@@ -1,7 +1,9 @@
 # tun2socks: все клиенты AWG уходят через внешний SOCKS5-прокси.
 # tun0 поднимает tun2socks, маршруты ставит скрипт из ExecStartPost —
 # поэтому после перезагрузки туннель восстанавливается целиком.
-# Маршрутизируется вся подсеть клиентов (таблица 100), без выбора клиентов.
+# Остановка/рестарт службы правила ядра не снимает (A3): их убирает только
+# явное выключение (t2s_down). Маршрутизируется вся подсеть клиентов
+# (таблица 100), без выбора клиентов.
 
 t2s_proxy() { head -1 "$T2S_CONF" 2>/dev/null | tr -d '[:space:]'; }
 
@@ -77,7 +79,6 @@ Wants=network-online.target
 [Service]
 ExecStart=$T2S_BIN --device tun://$T2S_IF --proxy socks5://$proxy --loglevel warn
 ExecStartPost=$T2S_ROUTING_SCRIPT start
-ExecStopPost=$T2S_ROUTING_SCRIPT stop
 Restart=on-failure
 RestartSec=3
 

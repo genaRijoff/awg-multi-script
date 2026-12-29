@@ -211,6 +211,17 @@ _cni_load() {
   _CNI=$(_clients_name_ip); _CNI_ON=1
 }
 
+# Все клиенты для маршрутизации туннелей: awg0 + TURN (wgturn0), без дублей.
+# Имя awg0 имеет приоритет при совпадении — панель передаёт одно имя.
+all_clients_name_ip() {
+  local n ip seen=" "
+  while IFS='|' read -r n ip; do
+    [[ -n "$n" && -n "$ip" ]] || continue
+    [[ "$seen" == *" $n "* ]] && continue
+    seen+="$n "; echo "$n|$ip"
+  done < <(clients_name_ip; turn_clients_name_ip)
+}
+
 # Имя сравнивается строкой — n "": awk иначе видит в «7» и «007», «10» и «1e1»
 # одно число, и команда для одного клиента задела бы другого
 client_exists() { clients_tsv | awk -F'\t' -v n="$1" '$1 == (n "") {f = 1} END {exit !f}'; }

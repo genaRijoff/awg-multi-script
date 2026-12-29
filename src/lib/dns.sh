@@ -67,14 +67,22 @@ dns_localnet_up() {
 }
 
 dns_rules_up() {
-  local p i to="$DNS_PROXY_ADDR:$DNS_PROXY_PORT"
+  local p i to t
+  to=$(dns_target)   # dnsmasq, пока включены «РФ напрямую» и DNS; иначе прямо в dnscrypt
   for i in $(dns_ifaces); do
     # Сами клиенты в 127.0.0.0/8 сервера не ходят: перехваченный DNS попадает туда
     # позже (nat — после mangle). Раньше route_localnet: он без этого правила — дыра
     ipt_ins -t mangle PREROUTING -i "$i" -d 127.0.0.0/8 -j DROP -m comment --comment "$DNS_TAG"
     for p in udp tcp; do
+      # Снять прежнюю цель: смена цели (fallback) иначе оставила бы старое
+      # правило первым, и клиенты шли бы на мёртвую службу
+      for t in "$DNSMASQ_ADDR:$DNSMASQ_PORT" "$DNS_PROXY_ADDR:$DNS_PROXY_PORT"; do
+        ipt_del -t nat PREROUTING -i "$i" -p "$p" --dport 53 -j DNAT --to-destination "$t" -m comment --comment "$DNS_TAG"
+      done
       ipt_add -t nat PREROUTING -i "$i" -p "$p" --dport 53 -j DNAT --to-destination "$to" -m comment --comment "$DNS_TAG"
+      # ACCEPT на оба адреса: клиент попадает на тот, куда ведёт DNAT сейчас
       ipt_ins INPUT -i "$i" -d "$DNS_PROXY_ADDR" -p "$p" --dport "$DNS_PROXY_PORT" -j ACCEPT -m comment --comment "$DNS_TAG"
+      ipt_ins INPUT -i "$i" -d "$DNSMASQ_ADDR" -p "$p" --dport "$DNSMASQ_PORT" -j ACCEPT -m comment --comment "$DNS_TAG"
       ipt_add -t mangle PREROUTING -i "$i" -p "$p" --dport 853 -j DROP -m comment --comment "$DNS_TAG"
     done
   done
@@ -107,12 +115,16 @@ _dns_localnet_down() {
 
 # Снимает и правила прежних версий — они ставились без метки.
 dns_rules_down() {
-  local t p to="$DNS_PROXY_ADDR:$DNS_PROXY_PORT"
+  local t p to
+  to=$(dns_target)
   for t in nat filter mangle; do ipt_del_tagged "$t" "$DNS_TAG"; done
   for p in udp tcp; do
     ipt_del -t nat PREROUTING -i "$AWG_IF" -p "$p" --dport 53 -j DNAT --to-destination "$to"
+    ipt_del -t nat PREROUTING -i "$AWG_IF" -p "$p" --dport 53 -j DNAT --to-destination "$DNSMASQ_ADDR:$DNSMASQ_PORT"
+    ipt_del -t nat PREROUTING -i "$AWG_IF" -p "$p" --dport 53 -j DNAT --to-destination "$DNS_PROXY_ADDR:$DNS_PROXY_PORT"
     ipt_del -t nat PREROUTING -i "$AWG_IF" -p "$p" --dport 53 -j DNAT --to-destination 127.0.0.1:5300
     ipt_del INPUT -i "$AWG_IF" -d "$DNS_PROXY_ADDR" -p "$p" --dport "$DNS_PROXY_PORT" -j ACCEPT
+    ipt_del INPUT -i "$AWG_IF" -d "$DNSMASQ_ADDR" -p "$p" --dport "$DNSMASQ_PORT" -j ACCEPT
     ipt_del FORWARD -i "$AWG_IF" -p "$p" --dport 853 -j DROP
   done
   if command -v ip6tables &>/dev/null; then
@@ -125,12 +137,14 @@ dns_rules_down() {
 # Перехват на месте на всех интерфейсах клиентов — все правила dns_rules_up:
 # пропал один запрет DoT или TCP — часть запросов шла бы открыто
 dns_rules_ok() {
-  local i p to="$DNS_PROXY_ADDR:$DNS_PROXY_PORT"
+  local i p to
+  to=$(dns_target)
   for i in $(dns_ifaces); do
     iptables -t mangle -C PREROUTING -i "$i" -d 127.0.0.0/8 -j DROP -m comment --comment "$DNS_TAG" 2>/dev/null || return 1
     for p in udp tcp; do
       iptables -t nat -C PREROUTING -i "$i" -p "$p" --dport 53 -j DNAT --to-destination "$to" -m comment --comment "$DNS_TAG" 2>/dev/null \
         && iptables -C INPUT -i "$i" -d "$DNS_PROXY_ADDR" -p "$p" --dport "$DNS_PROXY_PORT" -j ACCEPT -m comment --comment "$DNS_TAG" 2>/dev/null \
+        && iptables -C INPUT -i "$i" -d "$DNSMASQ_ADDR" -p "$p" --dport "$DNSMASQ_PORT" -j ACCEPT -m comment --comment "$DNS_TAG" 2>/dev/null \
         && iptables -t mangle -C PREROUTING -i "$i" -p "$p" --dport 853 -j DROP -m comment --comment "$DNS_TAG" 2>/dev/null || return 1
     done
     [[ "$(cat "/proc/sys/net/ipv4/conf/$i/route_localnet" 2>/dev/null)" != 0 \
@@ -145,6 +159,7 @@ dns_ufw_allow() {
   for i in $(dns_ifaces); do
     for p in udp tcp; do
       ufw allow in on "$i" to "$DNS_PROXY_ADDR" port "$DNS_PROXY_PORT" proto "$p" comment "$DNS_TAG" &>/dev/null || true
+      ufw allow in on "$i" to "$DNSMASQ_ADDR" port "$DNSMASQ_PORT" proto "$p" comment "$DNS_TAG" &>/dev/null || true
     done
   done
 }
@@ -155,7 +170,7 @@ dns_persist_run() { dns_rules_up; }
 
 # Точка входа таймера awg-dns-healthcheck.
 dns_health_run() {
-  local ts
+  local ts i
   ts=$(date '+%F %T')
   if ! systemctl is-active --quiet dnscrypt-proxy.service && ! systemctl is-active --quiet dnscrypt-proxy.socket; then
     echo "[$ts] FAIL: dnscrypt-proxy не работает — перезапускаю" >> "$DNS_HEALTH_LOG"
@@ -165,6 +180,22 @@ dns_health_run() {
       +short +tries=1 +time=2 2>/dev/null | grep -qE '^[0-9]+\.'; then
     echo "[$ts] FAIL: резолв через $DNS_PROXY_ADDR не отвечает" >> "$DNS_HEALTH_LOG"
   fi
+  # dnsmasq стоит в пути DNS клиентов, пока включены «РФ напрямую» и DNS:
+  # упал — клиенты без DNS, поэтому перезапуск как у dnscrypt, а если не
+  # поднялся — DNAT ниже переключится прямо на dnscrypt (dns_target)
+  if dnsmasq_wanted; then
+    if ! dnsmasq_healthy; then
+      echo "[$ts] FAIL: $DNSMASQ_UNIT не работает — перезапускаю" >> "$DNS_HEALTH_LOG"
+      systemctl reset-failed "$DNSMASQ_UNIT" 2>/dev/null || true
+      systemctl restart "$DNSMASQ_UNIT" 2>/dev/null || true
+      for i in 1 2 3 4 5 6 7 8 9 10 11 12; do dnsmasq_healthy && break; sleep 0.25; done
+      dnsmasq_healthy || echo "[$ts] FAIL: dnsmasq не поднялся — DNS клиентов напрямую в dnscrypt, пока служба не вернётся" >> "$DNS_HEALTH_LOG"
+    fi
+    if dnsmasq_healthy && command -v dig >/dev/null && ! timeout 4 dig "@$DNSMASQ_ADDR" -p "$DNSMASQ_PORT" cloudflare.com \
+        +short +tries=1 +time=2 2>/dev/null | grep -qE '^[0-9]+\.'; then
+      echo "[$ts] FAIL: dnsmasq $DNSMASQ_ADDR:$DNSMASQ_PORT не отвечает" >> "$DNS_HEALTH_LOG"
+    fi
+  fi
   if ip link show "$AWG_IF" &>/dev/null && ! dns_rules_ok; then
     echo "[$ts] FAIL: правила перехвата пропали — восстанавливаю" >> "$DNS_HEALTH_LOG"
     dns_rules_up
@@ -173,7 +204,9 @@ dns_health_run() {
 }
 
 _dns_emit_helpers() {
-  local common=(AWG_IF WGOBF_IF DNS_TAG DNS_PROXY_ADDR DNS_PROXY_PORT ipt_add ipt_ins dns_ifaces dns_localnet_up dns_rules_up dns_rules_ok)
+  local common=(AWG_IF WGOBF_IF DNS_TAG DNS_PROXY_ADDR DNS_PROXY_PORT DNSMASQ_ADDR DNSMASQ_PORT DNSMASQ_UNIT \
+    DNS_PROXY_STATE RUDIRECT_CONF ipt_add ipt_ins ipt_del dns_ifaces dns_localnet_up dns_rules_up dns_rules_ok \
+    dns_installed dnsmasq_can_ipset dnsmasq_wanted dnsmasq_healthy dns_target unit_active)
   emit_script "$DNS_PERSIST_SCRIPT" 'dns_persist_run' "${common[@]}" dns_persist_run || return 1
   emit_script "$DNS_HEALTH_SCRIPT" 'dns_health_run' "${common[@]}" DNS_HEALTH_LOG dns_health_run || return 1
   write_unit awg-dns-persist.service <<EOF
@@ -290,13 +323,26 @@ dns_install() {  # [force] — включить поверх стороннег�
     journalctl -u "$DNS_UNIT" -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
     return 1
   fi
+  # Состояние — до правил: цель DNAT (dns_target) зависит от него
+  printf 'enabled=true\naddr=%s\nport=%s\ninstalled_at=%s\n' "$DNS_PROXY_ADDR" "$DNS_PROXY_PORT" "$(date +%s)" \
+    | write_file "$DNS_PROXY_STATE" 644
+  # «РФ напрямую» уже включено — поднимаем dnsmasq до переключения DNAT
+  if rudirect_on && ! dnsmasq_can_ipset; then
+    warn "dnsmasq без поддержки ipset — домены «РФ напрямую» будут только серверным резолвом (таймер)"
+  fi
+  if dnsmasq_wanted; then
+    if ! { need_cmds dnsmasq:dnsmasq-base && dnsmasq_up; }; then
+      rm -f "$DNS_PROXY_STATE"
+      err "dnsmasq не поднялся ($DNSMASQ_UNIT) — шифрованный DNS не включён"
+      journalctl -u "$DNSMASQ_UNIT" -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+      return 1
+    fi
+  fi
   dns_rules_down
   dns_rules_up
   dns_ufw_allow
   _dns_sysctl_write
   _dns_emit_helpers || return 1
-  printf 'enabled=true\naddr=%s\nport=%s\ninstalled_at=%s\n' "$DNS_PROXY_ADDR" "$DNS_PROXY_PORT" "$(date +%s)" \
-    | write_file "$DNS_PROXY_STATE" 644
   ok "Шифрованный DNS включён: запросы клиентов (AWG и WG + обфускатор) идут по DoH, DoT (853) закрыт"
   info "Проверка с клиента: https://1.1.1.1/help → «Using DNS over HTTPS: Yes»"
   log_info "dnscrypt-proxy включён"
@@ -307,9 +353,13 @@ dns_restart() {
   # после череды падений systemd не даёт запустить службу («start request repeated too quickly»)
   systemctl reset-failed "$DNS_UNIT" &>/dev/null || true
   systemctl restart "$DNS_SOCKET" "$DNS_UNIT" &>/dev/null || true
-  iface_up && dns_rules_up
   if _dns_wait_ready; then ok "dnscrypt-proxy перезапущен и отвечает"
   else err "dnscrypt-proxy не отвечает: journalctl -u $DNS_UNIT -n 20"; return 1; fi
+  if dnsmasq_wanted && ! dnsmasq_up; then
+    err "dnsmasq не поднялся: journalctl -u $DNSMASQ_UNIT -n 20"; return 1
+  fi
+  iface_up && dns_rules_up
+  return 0
 }
 
 dns_status() {
@@ -321,6 +371,10 @@ dns_status() {
   if dns_rules_ok; then echo -e "  Перехват  : ${G}● DNS клиентов AWG и WG + обфускатора — через DoH, DoT закрыт${N}"
   elif dns_installed; then echo -e "  Перехват  : ${R}▲ правил нет — Перезапустить (2)${N}"
   else echo -e "  Перехват  : ${D}○ выключен${N}"; fi
+  if dnsmasq_wanted; then
+    if dnsmasq_healthy; then echo -e "  Домены    : ${G}● через dnsmasq${N} ${D}($DNSMASQ_ADDR:$DNSMASQ_PORT → $DNS_PROXY_ADDR:$DNS_PROXY_PORT)${N}"
+    else echo -e "  Домены    : ${Y}▲ dnsmasq не работает — DNS напрямую в dnscrypt, сторож перезапустит${N}"; fi
+  fi
   unit_active awg-dns-healthcheck.timer && echo -e "  Health    : ${G}● раз в 2 минуты${N}"
   names=$(sed -n 's/^server_names[[:space:]]*=[[:space:]]*//p' "$DNS_PROXY_CONF" 2>/dev/null | tr -d "[]'\"" | head -1)
   [[ -n "$names" ]] && echo -e "  Резолверы : ${C}$names${N}"
@@ -395,6 +449,7 @@ dns_uninstall() {  # [purge] — удалить и пакет
   rm -f "$DNS_HEALTH_SCRIPT" "$DNS_PERSIST_SCRIPT" "$DNS_SYSCTL"
   dns_rules_down
   fw_saved_forget "$DNS_TAG"
+  dnsmasq_down
   if command -v ufw &>/dev/null; then
     ufw_delete_matching "$DNS_TAG"
     for i in $(dns_ifaces); do

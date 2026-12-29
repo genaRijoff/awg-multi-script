@@ -20,6 +20,7 @@ LOGS = [
     ("warp-health", "WARP health-check"), ("xray", "Xray"), ("xray-routing", "Маршруты Xray"),
     ("tun2socks", "tun2socks"), ("exits", "Exit-ноды"), ("cascade", "Каскад"),
     ("dns", "dnscrypt-proxy"), ("dns-health", "DNS health-check"), ("wgobf", "WG + обфускатор"),
+    ("turn-srtp", "TURN srtp"), ("turn-wdtt", "TURN wdtt"), ("turn-csqtt", "TURN csqtt"),
     ("bot", "Telegram-бот"), ("web", "Веб-панель"), ("antiscan", "Антисканер"),
     ("vkblock", "VK и Max мимо VPN"), ("rublock", "РФ мимо VPN"), ("rudirect", "РФ напрямую"), ("tunfail", "Если туннель упал"),
     ("egress", "Адрес выхода"),

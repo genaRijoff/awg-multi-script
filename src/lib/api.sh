@@ -535,7 +535,7 @@ _api_diag() {
       # err пишет в stdout: при отказе он в rows — вернуть его в журнал
       if ! rows=$(diag_route "$2" "$3"); then printf '%s\n' "$rows"; return 1; fi
       { _kv client "$2"; _kv input "$3"
-        _kv ip "$(clients_name_ip | awk -F'|' -v n="$2" '$1 == (n "") {print $2; exit}')"
+        _kv ip "$(all_clients_name_ip | awk -F'|' -v n="$2" '$1 == (n "") {print $2; exit}')"
         printf '%s\n' "$rows" | _kvr rows ip kind dev note; } | api_obj ;;
     *) _api_usage "diag status|domains world|ru|sniff-list|sniff ИМЯ|dpi-hint|route КЛИЕНТ АДРЕС" ;;
   esac
@@ -625,7 +625,7 @@ _api_tunnels() {
         *) _api_usage "tunnels clients warp|xray"; return ;;
       esac
       # Списка ещё нет — туннель при включении возьмёт всех клиентов
-      clients_name_ip | while IFS='|' read -r name ip; do
+      all_clients_name_ip | while IFS='|' read -r name ip; do
         if [[ ! -f "$file" ]] || peers_has "$file" "$ip"; then on=1; else on=0; fi
         printf '%s\t%s\t%s\n' "$name" "$ip" "$on"
       done | api_rows name ip on:b ;;
@@ -949,6 +949,8 @@ _api_rudirect() {
         _kv packets:n "${p:-0}"; _kv bytes:n "${b:-0}"
         rudirect_list direct | _kvl direct
         rudirect_list tunnel | _kvl tunnel
+        _kv domains:n "$(_rud_domains | grep -c . || true)"
+        _kv dns_domains "$(dnsmasq_mode)"
         _kv xray_ru:b "$(_b xray_ru_on)"; _kv tg:b "$(_b rudirect_tg_on)"
         _kv abroad "$(rudirect_abroad || true)"; } | api_obj ;;
     on) rudirect_enable ;;
@@ -1266,6 +1268,178 @@ _api_web_access() {
   { _kv url "$(web_url)"; _kv user "$(web_conf_get WEB_USER)"; _kv password "${WEB_PASS_SHOWN:-}"; } | api_obj
 }
 
+_api_turn() {
+  local a="${1:-status}" p
+  shift || true
+  case "$a" in
+    ""|status)
+      { for p in $(turn_variants); do
+          _kv "${p}_installed:b" "$(_b test -x "$(_turn_bin "$p")")"
+          _kv "${p}_enabled:b" "$(_b turn_on "$p")"
+          _kv "${p}_active:b" "$(_b turn_active "$p")"
+          _kv "${p}_listening:b" "$(_b turn_listening "$p")"
+          _kv "${p}_port:n" "$(turn_port "$p")"
+          _kv "${p}_mode" "$(turn_mode "$p")"
+          _kv "${p}_type" "$(_turn_type_label "$p")"
+          _kv "${p}_bin" "$(_turn_bin "$p")"
+          _kv "${p}_date" "$(turn_bin_date "$p")"
+          _kv "${p}_target" "$(turn_target "$p")"
+          _kv "${p}_backend" "$(turn_backend "$p")"
+          _kv "${p}_label" "$(_turn_label "$p")"
+        done
+        _kv variants "$(turn_variants)"
+        _kv awg_port:n "$(server_port)"
+        _kv xray_port "$(turn_xray_port || true)"
+        _kv cac_vless_port "$(turn_get cac_vless_port)"
+        _kv public_ip "$(turn_public_ip)"
+        _kv detected_ip "$(public_ip_cached 2>/dev/null || true)"
+        _kv public_ip_manual:b "$([[ -n "$(turn_get public_ip)" ]] && echo 1 || echo 0)"
+        _kv wdtt_pass "$(turn_get wdtt_pass)"
+        _kv csqtt_pass "$(turn_get csqtt_pass)"
+        _kv unit_cac "$TURN_UNIT_CAC"; _kv unit_srtp "$TURN_UNIT_SRTP"; } | api_obj ;;
+    wg)
+      case "${1:-status}" in
+        ""|status)
+          { _kv installed:b "$(_b turn_wg_installed)"; _kv on:b "$(_b turn_wg_on)"; _kv up:b "$(_b turn_wg_if_up)"
+            _kv port:n "$(turn_wg_port)"; _kv iface "$TURN_WG_IF"; _kv address "$TURN_WG_ADDR"; _kv mtu:n "$(turn_wg_mtu)"; _kv pub "$(turn_get wg_pub)"
+            _kv clients:j "$(turn_wg_clients | py json-list)"
+            _kv rows:j "$(turn_wg_client_rows | py json-rows name addr pub handshake:n rx:n tx:n used:n limit:n expires:n speed:n slow:n blocked:n peer link_profile link_vk link link_auto wdtt_pass csqtt_pass exit entry)"; } | api_obj ;;
+        up) turn_wg_up "${2:-}" ;;
+        down) turn_wg_down ;;
+        port)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg port НОМЕР"; return; }
+          turn_wg_up "$2" ;;
+        add)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg add ИМЯ"; return; }
+          turn_wg_client_add "$2" ;;
+        del)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg del ИМЯ"; return; }
+          turn_wg_client_del "$2" ;;
+        rename)
+          [[ -n "${2:-}" && -n "${3:-}" ]] || { _api_usage "turn wg rename СТАРОЕ НОВОЕ"; return; }
+          turn_wg_client_rename "$2" "$3" ;;
+        list) turn_wg_clients | py json-list ;;
+        clients) turn_wg_client_rows | py json-rows name addr pub handshake:n rx:n tx:n used:n limit:n expires:n speed:n slow:n blocked:n peer link_profile link_vk link link_auto wdtt_pass csqtt_pass exit entry ;;
+        conf)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg conf ИМЯ"; return; }
+          local _ct
+          _ct=$(turn_wg_conf "$2") || return 1
+          { _kv name "$2"
+            _kv text:j "$(printf '%s' "$_ct" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')"; } | api_obj ;;
+        set)
+          [[ -n "${2:-}" && -n "${3:-}" ]] || { _api_usage "turn wg set ИМЯ expires|limit|slow|speed|peer|expires-clear|limit-clear|speed-clear [ЗНАЧЕНИЕ]"; return; }
+          turnwg_set "$2" "$3" "${4:-}" ;;
+        peer)
+          [[ -n "${2:-}" && -n "${3:-}" ]] || { _api_usage "turn wg peer ИМЯ КЛИЕНТ_AWG|-"; return; }
+          turnwg_set "$2" peer "$3" ;;
+        link)
+          [[ -n "${2:-}" && -n "${3:-}" && -n "${4:-}" ]] || { _api_usage "turn wg link srtp ИМЯ VK-ССЫЛКА"; return; }
+          turn_wg_link "$2" "$3" "$4" ;;
+        link-clear)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg link-clear ИМЯ"; return; }
+          turn_wg_link_clear "$2" ;;
+        link-refresh)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg link-refresh ИМЯ"; return; }
+          _twg_get "$2" LINK_VK | grep -q . || { err "Нет сохранённой VK-ссылки — сгенерируй заново"; return 1; }
+          turn_wg_relink_client "$2" || { err "Не удалось обновить ссылку"; return 1; }
+          ok "Ссылка-конфиг TURN-клиента $2 обновлена" ;;
+        link-auto)
+          [[ -n "${2:-}" && -n "${3:-}" ]] || { _api_usage "turn wg link-auto ИМЯ 0|1"; return; }
+          turn_wg_link_auto "$2" "$3" ;;
+        entry-check)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg entry-check ИМЯ"; return; }
+          turn_wg_entry_check "$2" ;;
+        remove) turn_wg_remove ;;
+        use)
+          local v
+          for v in cac srtp; do turn_set_backend "$v" "$(turn_wg_port)" || true; done ;;
+        *) _api_usage "turn wg status|up [порт]|down|port НОМЕР|add ИМЯ|del ИМЯ|rename СТАРОЕ НОВОЕ|list|clients|conf ИМЯ|set ИМЯ ПОЛЕ ЗНАЧЕНИЕ|peer ИМЯ КЛИЕНТ_AWG|-|link srtp ИМЯ VK-ССЫЛКА|link-clear ИМЯ|link-refresh ИМЯ|link-auto ИМЯ 0|1|use|remove" ;;
+      esac ;;
+    install) turn_install "${1:-srtp}" ;;
+    on) turn_up "${1:-srtp}" "${2:-}" ;;
+    off) turn_down "${1:-srtp}" ;;
+    restart) turn_restart "${1:-srtp}" ;;
+    port)
+      [[ -n "${1:-}" && -n "${2:-}" ]] || { _api_usage "turn port ВАРИАНТ НОМЕР"; return; }
+      turn_up "$1" "$2" ;;
+    backend)
+      _turn_is_variant "${1:-}" || { _api_usage "turn backend ВАРИАНТ ПОРТ|auto"; return; }
+      turn_set_backend "$1" "${2:-auto}" ;;
+    setip)
+      [[ -n "${1:-}" ]] || { _api_usage "turn setip IP|auto"; return; }
+      if [[ "$1" == auto ]]; then
+        { grep -v '^public_ip=' "$TURN_STATE" 2>/dev/null || true; } | write_file "$TURN_STATE" 600
+        ok "Публичный IP снова определяется автоматически"
+        turn_wg_relink_auto >/dev/null 2>&1 || true
+      else
+        valid_ip "$1" || { err "Нужен IPv4"; return 1; }
+        turn_set public_ip "$1"
+        ok "Публичный IP для клиентов: $1"
+        turn_wg_relink_auto >/dev/null 2>&1 || true
+      fi ;;
+    mode)
+      _turn_is_variant "${1:-}" || { _api_usage "turn mode ВАРИАНТ РЕЖИМ [порт]"; return; }
+      [[ " $(_turn_modes "$1") " == *" ${2:-} "* ]] || { err "Режимы $1: $(_turn_modes "$1")"; return 1; }
+      turn_mode_apply "$1" "$2" "${3:-}" ;;
+    link)
+      { [[ "${1:-}" == srtp ]] && [[ -n "${2:-}" && -n "${3:-}" ]]; } || { _api_usage "turn link srtp КЛИЕНТ VK-ССЫЛКА"; return; }
+      turn_link_ios "$1" "$2" "$3" ;;
+    setkey)
+      case "${1:-}" in
+        wdtt) [[ -n "${2:-}" ]] || { _api_usage "turn setkey wdtt ПАРОЛЬ"; return; }; turn_set wdtt_pass "$2"; ok "Пароль WDTT сохранён" ;;
+        csqtt) [[ -n "${2:-}" ]] || { _api_usage "turn setkey csqtt ПАРОЛЬ"; return; }; turn_set csqtt_pass "$2"; ok "Пароль csqtt сохранён" ;;
+        wdtt-clear) { grep -v '^wdtt_pass=' "$TURN_STATE" 2>/dev/null || true; } | write_file "$TURN_STATE" 600; ok "Пароль WDTT удалён" ;;
+        csqtt-clear) { grep -v '^csqtt_pass=' "$TURN_STATE" 2>/dev/null || true; } | write_file "$TURN_STATE" 600; ok "Пароль csqtt удалён" ;;
+        *) _api_usage "turn setkey wdtt|csqtt ПАРОЛЬ|wdtt-clear|csqtt-clear" ;;
+      esac
+      turn_wg_relink_auto >/dev/null 2>&1 || true ;;
+    migrate) turn_migrate ;;
+    users)
+      [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] || { _api_usage "turn users wdtt|csqtt"; return; }
+      { _kv rows:j "$(turn_user_list "$1" | py json-rows password name ip expires:n disabled:n down:n up:n sessions:n peer)"; } | api_obj ;;
+    user-add)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-add wdtt|csqtt ИМЯ [дней]"; return; }
+      local _up; _up=$(turn_user_add "$1" "$2" "${3:-0}") || return 1
+      { _kv name "$2"; _kv password "$_up"; } | api_obj ;;
+    user-del)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-del wdtt|csqtt ПАРОЛЬ"; return; }
+      turn_user_del "$1" "$2" ;;
+    user-toggle)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]] && [[ "${3:-}" == on || "${3:-}" == off ]]; } \
+        || { _api_usage "turn user-toggle wdtt|csqtt ПАРОЛЬ on|off"; return; }
+      turn_user_toggle "$1" "$2" "$3" ;;
+    user-extend)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" && -n "${3:-}" ]]; } || { _api_usage "turn user-extend wdtt|csqtt ПАРОЛЬ ДНЕЙ"; return; }
+      turn_user_extend "$1" "$2" "$3" ;;
+    user-reset)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-reset wdtt|csqtt ПАРОЛЬ"; return; }
+      turn_user_reset "$1" "$2" ;;
+    user-peer)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-peer wdtt|csqtt ПАРОЛЬ КЛИЕНТ_AWG|-"; return; }
+      turn_user_peer "$1" "$2" "${3:--}" ;;
+    user-expire)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-expire wdtt|csqtt ПАРОЛЬ ДНЕЙ|none"; return; }
+      turn_user_expire "$1" "$2" "${3:-none}" ;;
+    user-ios)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" && -n "${3:-}" ]]; } || { _api_usage "turn user-ios wdtt|csqtt ПАРОЛЬ VK-ССЫЛКА"; return; }
+      turn_link_user "$1" "$2" "$3" ;;
+    user-link)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-link csqtt ПАРОЛЬ"; return; }
+      local _lk; _lk=$(turn_user_link "$1" "$2") || return 1
+      [[ -n "$_lk" ]] || { err "Ссылка не найдена"; return 1; }
+      { _kv link "$_lk"; } | api_obj ;;
+    stats)
+      _turn_is_variant "${1:-}" || { _api_usage "turn stats ВАРИАНТ"; return; }
+      turn_stats "$1" ;;
+    log)
+      _turn_is_variant "${1:-}" || { _api_usage "turn log ВАРИАНТ [строк]"; return; }
+      turn_log "$1" "${2:-40}" ;;
+    remove) turn_remove ;;
+    remove-variant) turn_remove_variant "${1:-}" ;;
+    *) _api_usage "turn status|install ВАРИАНТ|on ВАРИАНТ [порт]|off ВАРИАНТ|restart ВАРИАНТ|port ВАРИАНТ НОМЕР|backend ВАРИАНТ ПОРТ|auto|setip IP|auto|mode ВАРИАНТ РЕЖИМ [порт]|link srtp|wdtt|csqtt КЛИЕНТ VK-ССЫЛКА|setkey wdtt|csqtt ПАРОЛЬ|stats ВАРИАНТ|log ВАРИАНТ [строк]|remove" ;;
+  esac
+}
+
 _api_web() {
   local a="${1:-status}"
   shift || true
@@ -1470,11 +1644,13 @@ _api_log() {
     # Обфускатор — основной и службы профилей одним журналом
     wgobf) unit="$WGOBF_UNIT"; for u in $(wgobf_presets); do unit+=" $(_wgobf_preset_unit "$u")"; done ;;
     bot) unit="$BOT_UNIT" ;;             web) file="$WEB_LOG" ;;
+    turn-srtp) file="/var/log/awg2-turn-srtp.log" ;;
+    turn-wdtt) unit="$(_turn_unit wdtt)" ;; turn-csqtt) unit="$(_turn_unit csqtt)" ;;
     antiscan) file="$ANTISCAN_LOG" ;;   vkblock) file="$VKBLOCK_LOG" ;;
     rublock) file="$RUBLOCK_LOG" ;;
     rudirect) file="$RUDIRECT_LOG" ;;   tunfail) file="$TUNFAIL_LOG" ;;
     egress) file="$EGRESS_LOG" ;;
-    *) _api_usage "log manager|install|module|expire|cascade|warp-health|dns-health|usque|awg|warp|xray|xray-routing|tun2socks|exits|dns|wgobf|bot|web|antiscan|vkblock|rublock|rudirect|tunfail|egress [строк]"; return ;;
+    *) _api_usage "log manager|install|module|expire|cascade|warp-health|dns-health|usque|awg|warp|xray|xray-routing|tun2socks|exits|dns|wgobf|bot|web|antiscan|vkblock|rublock|rudirect|tunfail|turn-srtp|turn-wdtt|turn-csqtt|egress [строк]"; return ;;
   esac
   if [[ -n "$file" ]]; then
     [[ -f "$file" ]] || { info "Журнала $file нет"; return 0; }
@@ -1714,14 +1890,14 @@ _api_readonly() {
   case "$a $b $c" in
     "server params "|"server params check"|"bot proxy get"|"bot proxy check"|"bot proxy candidates"|"bot webapp get"|\
     "tunnels fail "|"tunnels fail list"|"backup key "|"backup key status"|"xray sub "|"xray sub status"|\
-    "xray observatory "|"xray observatory get") return 0 ;;
+    "xray observatory "|"xray observatory get"|"turn wg link ") return 0 ;;
   esac
   case "$a $b" in
     "server info"|"module report"|"module tags"|"module check"|"module backups"|"clients "|"clients list"|\
     "client conf"|"traffic daily"|"traffic now"|"backup list"|"backup inspect"|"backup pack"|"tunnels "|"tunnels status"|\
     "tunnels clients"|"warp status"|"warp probe"|"warp countries"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
     "cascade diag"|"dns status"|"wgobf status"|"wgobf clients"|"wgobf presets"|"update status"|"update check"|"update changelog"|\
-    "bot status"|"cert "|"cert status"|"cert find"|"web status"|"antiscan status"|"amnezia "|"amnezia status"|\
+    "bot status"|"cert "|"cert status"|"cert find"|"web status"|"turn "|"turn status"|"turn stats"|"turn log"|"turn link"|"turn wg status"|"turn wg list"|"turn wg clients"|"antiscan status"|"amnezia "|"amnezia status"|\
     "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"egress "|"egress status"|"egress probe"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;
   esac
   return 1
@@ -1782,6 +1958,7 @@ api_dispatch() {
     bot) _api_bot "$@" ;;
     cert) _api_cert "$@" ;;
     web) _api_web "$@" ;;
+    turn) _api_turn "$@" ;;
     antiscan) _api_antiscan "$@" ;;
     vkblock) _api_vkblock "$@" ;;
     rublock) _api_rublock "$@" ;;
@@ -1796,7 +1973,7 @@ api_dispatch() {
     profile) _api_profile "$@" ;;
     help)
       echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
-      echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock egress rudirect amnezia country uninstall log job version"
+      echo "         exits cascade entry dns wgobf turn update bot cert web antiscan vkblock rublock smtpblock egress rudirect amnezia country uninstall log job version"
       echo "Подсказка по разделу: awg2 api РАЗДЕЛ" ;;
     *) err "Неизвестная команда: $cmd — awg2 api help"; return 2 ;;
   esac

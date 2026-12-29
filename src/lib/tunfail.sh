@@ -242,16 +242,6 @@ _tunfail_need() {
   unit_file_exists "$T2S_UNIT" && rt_tunnel_on "$T2S_TABLE"
 }
 
-# systemd-networkd при своём перезапуске (обновление systemd, netplan apply)
-# снимает чужие правила и маршруты — и клиенты уходили бы мимо туннеля, «РФ
-# напрямую» и «РФ мимо VPN». Просим не трогать; действует со следующего его старта.
-networkd_keep_rules() {
-  [[ -f "$NETWORKD_DROPIN" ]] && return 0
-  mkdir -p "${NETWORKD_DROPIN%/*}" 2>/dev/null || return 0
-  printf '%s\n' "# AWG Toolza: правила и маршруты туннелей клиентов ставит она сама" \
-    "[Network]" "ManageForeignRoutingPolicyRules=no" "ManageForeignRoutes=no" | write_file "$NETWORKD_DROPIN" 644 || true
-}
-
 _tunfail_units() {
   if _tunfail_need; then
     networkd_keep_rules
@@ -312,7 +302,7 @@ tunfail_watchdog() {
 
 tunfail_remove() {
   remove_unit "$TUNFAIL_TIMER" "$TUNFAIL_UNIT"
-  rm -f "$TUNFAIL_SCRIPT" "$TUNFAIL_CONF" "$TUNFAIL_LOG" "$TUNFAIL_RUN"-* "$NETWORKD_DROPIN"
+  rm -f "$TUNFAIL_SCRIPT" "$TUNFAIL_CONF" "$TUNFAIL_LOG" "$TUNFAIL_RUN"-* "$NETWORKD_KEEP_CONF"
 }
 
 # ── Меню ──────────────────────────────────────────────────

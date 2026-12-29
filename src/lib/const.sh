@@ -3,6 +3,9 @@
 
 SCRIPT_PATH="/usr/local/bin/awg2"
 STATE_DIR="/var/lib/awg2"
+# systemd-networkd по умолчанию удаляет «чужие» правила и маршруты при
+# переконфигурации сети — вместе с таблицами туннелей и правилом «РФ напрямую»
+NETWORKD_KEEP_CONF="/etc/systemd/networkd.conf.d/99-awg2.conf"
 LOG_FILE="/var/log/awg-manager.log"
 INSTALL_LOG="/var/log/awg2-install.log"
 
@@ -149,6 +152,13 @@ DNS_PROXY_STATE="/etc/dnscrypt-proxy/awg.state"
 DNS_RESOLVERS_MD="/var/cache/dnscrypt-proxy/public-resolvers.md"   # кэш списка резолверов dnscrypt-proxy
 DNS_PROXY_BACKUP_CONF="/etc/dnscrypt-proxy/dnscrypt-proxy.toml.awg-backup"
 DNS_PERSIST_SCRIPT="/usr/local/bin/awg-dns-persist.sh"
+# dnsmasq перед dnscrypt (домены режима → ipset): клиентский DNAT ведёт сюда,
+# dnsmasq пересылает всё в dnscrypt (DNS_PROXY_ADDR:DNS_PROXY_PORT)
+DNSMASQ_ADDR="127.0.2.2"
+DNSMASQ_PORT=5354
+DNSMASQ_CONF="/etc/awg2/dnsmasq-domains.conf"    # сгенерированный конфиг
+DNSMASQ_UNIT="awg2-dnsmasq.service"
+DNSMASQ_SET4="awg2-dom-direct" DNSMASQ_TTL=86400   # TTL адресов доменов: сутки
 DNS_HEALTH_SCRIPT="/usr/local/bin/awg-dns-healthcheck.sh"
 DNS_HEALTH_LOG="/var/log/awg-dns-health.log"
 DNS_SYSCTL="/etc/sysctl.d/99-awg-dns.conf"
@@ -319,6 +329,7 @@ RUDIRECT_CONF="$RUDIRECT_DIR/rudirect.conf"  # ON, UPDATED, ERROR, ENTRIES, SRC
 RUDIRECT_USER="/etc/awg2/rudirect"           # свои списки (в бэкапе): direct.list, tunnel.list
 RUDIRECT_SCRIPT="/usr/local/bin/awg2-rudirect"
 RUDIRECT_LOG="/var/log/awg2-rudirect.log"
+RUDIRECT_RPFSAVE="$RUDIRECT_DIR/rpf.saved"          # прежние rp_filter «dev=значение», возвращаем при выключении
 RUDIRECT_SET="awg2-ru" RUDIRECT_TAG="awg2-rudirect"
 # Метка в старших битах: младшие заняты чужими (wg-quick — 51820)
 RUDIRECT_MARK="0x52550000/0xffff0000" RUDIRECT_PRIO=90     # приоритет раньше туннелей (100-249)
@@ -375,7 +386,33 @@ TUNFAIL_SCRIPT="/usr/local/bin/awg2-tunfail"
 TUNFAIL_LOG="/var/log/awg2-tunfail.log"
 TUNFAIL_UNIT="awg2-tunfail.service" TUNFAIL_TIMER="awg2-tunfail.timer"
 TUNFAIL_RUN="/run/awg2-tunfail"              # когда сторож пробовал вернуть туннель: …-xray, …-t2s
-NETWORKD_DROPIN="/etc/systemd/networkd.conf.d/50-awg2-keep-rules.conf"
+
+# ── TURN-транспорт: проброс трафика через TURN-релеи (VK и др.) до сервера ──
+# Варианты серверов (оставлены быстрые и рабочие; FreeTurn/Moroka8 убраны —
+# низкая скорость, cac — не давал трафик):
+#   srtp  — anton48/vk-turn-proxy -srtp        — SRTP (iOS);
+#   wdtt  — amurcanov/proxy-turn-vk-android    — SRTP-WRAP-A (WG встроен);
+#   csqtt — amurcanov/csqtt                    — csqtt (Android; WG отсутствует).
+TURN_DIR="$STATE_DIR/turn" TURN_STATE="$STATE_DIR/turn/state"
+TURN_BIN_DIR="/opt/awg2-turn"
+TURN_PORT_CAC=56000 TURN_PORT_SRTP=56001
+TURN_PORT_WDTT=56004 TURN_PORT_CSQTT=56005
+TURN_UNIT_CAC="awg2-turn-cac.service" TURN_UNIT_SRTP="awg2-turn-srtp.service"
+TURN_TAG="awg2-turn"
+TURN_REPO_CAC="cacggghp/vk-turn-proxy" TURN_REPO_SRTP="anton48/vk-turn-proxy"
+TURN_REPO_WDTT="amurcanov/proxy-turn-vk-android" TURN_REPO_CSQTT="amurcanov/csqtt"
+# Обычный WireGuard для TURN-клиентов (iOS-приложению нужен vanilla WG)
+TURN_WG_IF="wgturn0"
+TURN_WG_DIR="$STATE_DIR/turn-wg" TURN_WG_CLIENTS="$STATE_DIR/turn-wg/clients"
+TURN_WG_CONF="/etc/wireguard/$TURN_WG_IF.conf"
+TURN_WG_UNIT="wg-quick@$TURN_WG_IF.service"
+TURN_WG_ADDR="10.97.0.1/24" TURN_WG_PORT=51821 TURN_WG_TAG="awg2-turnwg"
+# Интерфейсы TURN-транспортов со своим встроенным туннелем — для маршрутизации
+# (РФ напрямую, выходные ноды) так же, как awg0: wdtt0 (WDTT), csqtt1 (csqtt).
+TURN_WDTT_IF="wdtt0" TURN_CSQTT_IF="csqtt1"
+TURN_WDTT_NET="10.66.66.0/24" TURN_CSQTT_NET="10.66.67.0/24"
+TURN_WG_SCRIPT="/usr/local/bin/awg2-turnwg"
+TURN_WG_SVC="awg2-turnwg.service" TURN_WG_TIMER="awg2-turnwg.timer"
 
 # Интерфейсы, которые поднимает сам awg2: их адрес не может быть Endpoint
 # клиента, и маршрут через них — не аплинк сервера.

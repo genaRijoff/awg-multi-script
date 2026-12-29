@@ -426,6 +426,9 @@ emit_script() {
 
 SCRIPT_PATH="/usr/local/bin/awg2"
 STATE_DIR="/var/lib/awg2"
+# systemd-networkd по умолчанию удаляет «чужие» правила и маршруты при
+# переконфигурации сети — вместе с таблицами туннелей и правилом «РФ напрямую»
+NETWORKD_KEEP_CONF="/etc/systemd/networkd.conf.d/99-awg2.conf"
 LOG_FILE="/var/log/awg-manager.log"
 INSTALL_LOG="/var/log/awg2-install.log"
 
@@ -572,6 +575,13 @@ DNS_PROXY_STATE="/etc/dnscrypt-proxy/awg.state"
 DNS_RESOLVERS_MD="/var/cache/dnscrypt-proxy/public-resolvers.md"   # кэш списка резолверов dnscrypt-proxy
 DNS_PROXY_BACKUP_CONF="/etc/dnscrypt-proxy/dnscrypt-proxy.toml.awg-backup"
 DNS_PERSIST_SCRIPT="/usr/local/bin/awg-dns-persist.sh"
+# dnsmasq перед dnscrypt (домены режима → ipset): клиентский DNAT ведёт сюда,
+# dnsmasq пересылает всё в dnscrypt (DNS_PROXY_ADDR:DNS_PROXY_PORT)
+DNSMASQ_ADDR="127.0.2.2"
+DNSMASQ_PORT=5354
+DNSMASQ_CONF="/etc/awg2/dnsmasq-domains.conf"    # сгенерированный конфиг
+DNSMASQ_UNIT="awg2-dnsmasq.service"
+DNSMASQ_SET4="awg2-dom-direct" DNSMASQ_TTL=86400   # TTL адресов доменов: сутки
 DNS_HEALTH_SCRIPT="/usr/local/bin/awg-dns-healthcheck.sh"
 DNS_HEALTH_LOG="/var/log/awg-dns-health.log"
 DNS_SYSCTL="/etc/sysctl.d/99-awg-dns.conf"
@@ -742,6 +752,7 @@ RUDIRECT_CONF="$RUDIRECT_DIR/rudirect.conf"  # ON, UPDATED, ERROR, ENTRIES, SRC
 RUDIRECT_USER="/etc/awg2/rudirect"           # свои списки (в бэкапе): direct.list, tunnel.list
 RUDIRECT_SCRIPT="/usr/local/bin/awg2-rudirect"
 RUDIRECT_LOG="/var/log/awg2-rudirect.log"
+RUDIRECT_RPFSAVE="$RUDIRECT_DIR/rpf.saved"          # прежние rp_filter «dev=значение», возвращаем при выключении
 RUDIRECT_SET="awg2-ru" RUDIRECT_TAG="awg2-rudirect"
 # Метка в старших битах: младшие заняты чужими (wg-quick — 51820)
 RUDIRECT_MARK="0x52550000/0xffff0000" RUDIRECT_PRIO=90     # приоритет раньше туннелей (100-249)
@@ -798,7 +809,33 @@ TUNFAIL_SCRIPT="/usr/local/bin/awg2-tunfail"
 TUNFAIL_LOG="/var/log/awg2-tunfail.log"
 TUNFAIL_UNIT="awg2-tunfail.service" TUNFAIL_TIMER="awg2-tunfail.timer"
 TUNFAIL_RUN="/run/awg2-tunfail"              # когда сторож пробовал вернуть туннель: …-xray, …-t2s
-NETWORKD_DROPIN="/etc/systemd/networkd.conf.d/50-awg2-keep-rules.conf"
+
+# ── TURN-транспорт: проброс трафика через TURN-релеи (VK и др.) до сервера ──
+# Варианты серверов (оставлены быстрые и рабочие; FreeTurn/Moroka8 убраны —
+# низкая скорость, cac — не давал трафик):
+#   srtp  — anton48/vk-turn-proxy -srtp        — SRTP (iOS);
+#   wdtt  — amurcanov/proxy-turn-vk-android    — SRTP-WRAP-A (WG встроен);
+#   csqtt — amurcanov/csqtt                    — csqtt (Android; WG отсутствует).
+TURN_DIR="$STATE_DIR/turn" TURN_STATE="$STATE_DIR/turn/state"
+TURN_BIN_DIR="/opt/awg2-turn"
+TURN_PORT_CAC=56000 TURN_PORT_SRTP=56001
+TURN_PORT_WDTT=56004 TURN_PORT_CSQTT=56005
+TURN_UNIT_CAC="awg2-turn-cac.service" TURN_UNIT_SRTP="awg2-turn-srtp.service"
+TURN_TAG="awg2-turn"
+TURN_REPO_CAC="cacggghp/vk-turn-proxy" TURN_REPO_SRTP="anton48/vk-turn-proxy"
+TURN_REPO_WDTT="amurcanov/proxy-turn-vk-android" TURN_REPO_CSQTT="amurcanov/csqtt"
+# Обычный WireGuard для TURN-клиентов (iOS-приложению нужен vanilla WG)
+TURN_WG_IF="wgturn0"
+TURN_WG_DIR="$STATE_DIR/turn-wg" TURN_WG_CLIENTS="$STATE_DIR/turn-wg/clients"
+TURN_WG_CONF="/etc/wireguard/$TURN_WG_IF.conf"
+TURN_WG_UNIT="wg-quick@$TURN_WG_IF.service"
+TURN_WG_ADDR="10.97.0.1/24" TURN_WG_PORT=51821 TURN_WG_TAG="awg2-turnwg"
+# Интерфейсы TURN-транспортов со своим встроенным туннелем — для маршрутизации
+# (РФ напрямую, выходные ноды) так же, как awg0: wdtt0 (WDTT), csqtt1 (csqtt).
+TURN_WDTT_IF="wdtt0" TURN_CSQTT_IF="csqtt1"
+TURN_WDTT_NET="10.66.66.0/24" TURN_CSQTT_NET="10.66.67.0/24"
+TURN_WG_SCRIPT="/usr/local/bin/awg2-turnwg"
+TURN_WG_SVC="awg2-turnwg.service" TURN_WG_TIMER="awg2-turnwg.timer"
 
 # Интерфейсы, которые поднимает сам awg2: их адрес не может быть Endpoint
 # клиента, и маршрут через них — не аплинк сервера.
@@ -1212,6 +1249,27 @@ valid_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 )); }
 # Порт AWG и обфускатора: 1024-65535 или 443 — там, где ждут QUIC (HTTP/3).
 # Остальные ниже 1024 — системные: 53 перехватывает DNS Тулзы, 123 — NTP и т.п.
 awg_port_ok() { valid_port "$1" && (( $1 >= 1024 || $1 == 443 )); }
+
+# systemd-networkd при переконфигурации сети удаляет «чужие» правила и
+# маршруты — вместе с таблицами туннелей и правилом «РФ напрямую». Просим его
+# этого не делать (drop-in). Применяется после restart networkd; пишем только
+# когда networkd активен и содержимое отличается, чтобы не дёргать сеть зря.
+networkd_keep_rules() {
+  local want cur
+  command -v networkctl &>/dev/null || return 0
+  systemctl is-active --quiet systemd-networkd 2>/dev/null || return 0
+  want='# AWG Toolza: не удалять чужие правила и маршруты (таблицы туннелей)
+[Network]
+ManageForeignRoutingPolicyRules=no
+ManageForeignRoutes=no'
+  cur=$(cat "$NETWORKD_KEEP_CONF" 2>/dev/null || true)
+  [[ "$cur" == "$want" ]] && return 0
+  mkdir -p "${NETWORKD_KEEP_CONF%/*}"
+  printf '%s\n' "$want" | write_file "$NETWORKD_KEEP_CONF" 644 || return 1
+  systemctl restart systemd-networkd &>/dev/null || true
+  log_info "systemd-networkd: сторонние правила и маршруты не удаляются"
+  return 0
+}
 
 # Имя хоста (не IP): метки из букв, цифр и дефисов, минимум одна точка.
 valid_domain() {
@@ -1724,6 +1782,17 @@ _clients_name_ip() {
 _cni_load() {
   [[ -n "${API_RO:-}" && "$_CNI_ON" != 1 ]] || return 0
   _CNI=$(_clients_name_ip); _CNI_ON=1
+}
+
+# Все клиенты для маршрутизации туннелей: awg0 + TURN (wgturn0), без дублей.
+# Имя awg0 имеет приоритет при совпадении — панель передаёт одно имя.
+all_clients_name_ip() {
+  local n ip seen=" "
+  while IFS='|' read -r n ip; do
+    [[ -n "$n" && -n "$ip" ]] || continue
+    [[ "$seen" == *" $n "* ]] && continue
+    seen+="$n "; echo "$n|$ip"
+  done < <(clients_name_ip; turn_clients_name_ip)
 }
 
 # Имя сравнивается строкой — n "": awk иначе видит в «7» и «007», «10» и «1e1»
@@ -3344,6 +3413,7 @@ do_install() {
   elif [[ -z "${INSTALL_NEXT:-}" ]]; then   # из переноса Amnezia — сводка идёт сразу следом
     info "Следующий шаг: Сервер → Создать сервер"
   fi
+  networkd_keep_rules || true
 }
 
 # ── Запуск awg0 с разбором ошибки ─────────────────────────
@@ -3933,6 +4003,19 @@ _repair_firewall() {
       open) on=1; ok "UFW: порт $what $p/udp открыт" ;;
       closed) on=1; _issue "UFW включён, а порт $what $p/udp закрыт"
               ufw_allow "$p/udp" "$tag" && _fixed "UFW: открыт $p/udp" ;;
+    esac
+  done
+  # TURN-транспорты: порт открывается при включении варианта (turn up); UFW могли
+  # включить позже, а профиль остаться включённым — проверим и откроем.
+  local tv tport
+  for tv in $(turn_variants); do
+    turn_on "$tv" || continue
+    tport=$(turn_port "$tv")
+    st=$(ufw_port_state "$tport/udp")
+    case "$st" in
+      open) on=1; ok "UFW: порт TURN $tv $tport/udp открыт" ;;
+      closed) on=1; _issue "UFW включён, а порт TURN $tv $tport/udp закрыт"
+              ufw_allow "$tport/udp" "$TURN_TAG" && _fixed "UFW: открыт $tport/udp (TURN $tv)" ;;
     esac
   done
   if (( on )) && grep -q '^DEFAULT_FORWARD_POLICY="DROP"' "$UFW_DEFAULTS" 2>/dev/null; then
@@ -5186,8 +5269,8 @@ _entry_assign_all() {  # имя|direct — все клиенты
 # 0 — дошёл, 1 — нет, 2 — проверить нельзя (адрес не найден, нет модуля string).
 # Почему проверка не прошла, если причина известна точнее «пакеты не дошли».
 ENTRY_PROBE_TAG="awg2-entry-check" ENTRY_PROBE_WHY=""
-entry_probe() {  # хост:порт ([IPv6]:порт)
-  local host="${1%:*}" port="${1##*:}" ip mark i n ipt=iptables rc=1
+entry_probe() {  # хост:порт ([IPv6]:порт) [локальный_порт]
+  local host="${1%:*}" port="${1##*:}" lport="${2:-$(server_port)}" ip mark i n ipt=iptables rc=1
   ENTRY_PROBE_WHY=""
   host="${host#[}"; host="${host%]}"
   if [[ "$host" == *:* ]]; then
@@ -5199,7 +5282,7 @@ entry_probe() {  # хост:порт ([IPv6]:порт)
   [[ -n "$ip" ]] || return 2
   mark="$ENTRY_PROBE_TAG-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
   _entry_probe_clean "$ipt"
-  "$ipt" -t raw -I PREROUTING 1 -p udp --dport "$(server_port)" -m string --algo bm --string "$mark" \
+  "$ipt" -t raw -I PREROUTING 1 -p udp --dport "$lport" -m string --algo bm --string "$mark" \
     -m comment --comment "$ENTRY_PROBE_TAG" -j ACCEPT 2>/dev/null || return 2
   for i in 1 2 3 4; do
     { printf '%s' "$mark" > "/dev/udp/$ip/$port"; } 2>/dev/null || true
@@ -5216,6 +5299,26 @@ _entry_probe_clean() {  # iptables|ip6tables
   while IFS= read -r rule; do
     printf '%s\n' "${rule/#-A /-D }" | xargs "$1" -t raw 2>/dev/null || true
   done < <("$1-save" -t raw 2>/dev/null | grep -E -- "^-A .*--comment \"?${ENTRY_PROBE_TAG}\"?( |$)" || true)
+}
+
+# Проверка входа на конкретном порту (для TURN-транспортов): пакет с сервера на
+# <вход>:ПОРТ должен вернуться на этот порт — значит на сервере-входе есть проброс.
+entry_check_port() {  # имя порт
+  local name="${1:-}" port="${2:-}" a m rc=0
+  [[ "$port" =~ ^[0-9]{2,5}$ ]] || { err "Порт: 1-65535"; return 1; }
+  server_exists || { err "Сервер не создан"; return 1; }
+  a=$(py entry "$SERVER_CONF" get "$name" 2>/dev/null)
+  [[ -n "$a" ]] || { err "Точки входа «$name» нет"; return 1; }
+  info "Проверяю вход «$name»: пакет на ${a%:*}:$port должен вернуться на порт $port"
+  entry_probe "$a" "$port" || rc=$?
+  m=$(case "$rc" in 0) echo ok ;; 1) echo fail ;; *) echo unknown ;; esac)
+  _entry_check_save "$name" "$a" "$m"
+  case "$rc" in
+    0) ok "Вход работает: пакеты через $a доходят до этого сервера (порт $port)" ;;
+    1) err "Через $a пакеты на порт $port не дошли — на сервере-входе нужен проброс: UDP $port → $(public_ip_cached):$port" ;;
+    *) warn "Проверить не удалось — проверь клиентом"; rc=0 ;;
+  esac
+  return "$rc"
 }
 
 _own_ip6() { ip -6 -o addr show scope global 2>/dev/null | awk '{split($4, a, "/"); print tolower(a[1])}' | grep -qxF "${1,,}"; }
@@ -6157,10 +6260,10 @@ peers_del() {
 }
 
 # Убрать адреса, которых больше нет среди клиентов.
-peers_sync() {
-  local f="$1" live line
+peers_sync() {  # файл [резолвер-клиентов]
+  local f="$1" res="${2:-all_clients_name_ip}" live line
   [[ -f "$f" ]] || return 0
-  live=" $(clients_name_ip | cut -d'|' -f2 | tr '\n' ' ') "
+  live=" $($res | cut -d'|' -f2 | tr '\n' ' ') "
   while IFS= read -r line; do
     [[ -n "$line" && "$live" == *" ${line%%|*} "* ]] && echo "$line"
   done < "$f" > "$f.tmp" || true
@@ -6168,13 +6271,13 @@ peers_sync() {
 }
 
 # Все клиенты через туннель; строки «IP|выход» (свой выход Xray) остаются.
-peers_all() {  # файл
-  local ip
-  mkdir -p "$(dirname "$1")"
-  clients_name_ip | cut -d'|' -f2 | while IFS= read -r ip; do
-    grep -E "^${ip//./\\.}(\||$)" "$1" 2>/dev/null | head -1 | grep . || echo "$ip"
-  done > "$1.new"
-  mv -f "$1.new" "$1"
+peers_all() {  # файл [резолвер-клиентов]
+  local f="$1" res="${2:-all_clients_name_ip}" ip
+  mkdir -p "$(dirname "$f")"
+  $res | cut -d'|' -f2 | while IFS= read -r ip; do
+    grep -E "^${ip//./\\.}(\||$)" "$f" 2>/dev/null | head -1 | grep . || echo "$ip"
+  done > "$f.new"
+  mv -f "$f.new" "$f"
 }
 
 # Свои выходы клиентов Xray живут в конфиге самого Xray (правила по адресу):
@@ -6189,10 +6292,11 @@ _xray_outs_apply() {  # прежний вывод _xray_outs
   info "Перезапускаю туннель"; xray_restart
 }
 
-peers_seed() {
-  [[ -f "$1" ]] && return 0
-  mkdir -p "$(dirname "$1")"
-  clients_name_ip | cut -d'|' -f2 > "$1"
+peers_seed() {  # файл [резолвер-клиентов]
+  local f="$1" res="${2:-all_clients_name_ip}"
+  [[ -f "$f" ]] && return 0
+  mkdir -p "$(dirname "$f")"
+  $res | cut -d'|' -f2 > "$f"
 }
 
 # Клиент удалён — убрать его из всех туннелей и снять его правила. Свой выход
@@ -6217,7 +6321,9 @@ _tunnel_peer_drop() {  # ip
 RT_FUNCS=(valid_ip valid_cidr conf_iface_get server_net ipt_add ipt_ins ipt_del
           ipt_del_grep ipt_del_tagged rp_filter_loose rt_local_rule rt_fw_up rt_fw_down rt_up rt_down
           rt_rules_clear rt_rules_want rt_rules_sync rt_rules_file rt_live_drop rt_held rt_fail_name rt_fail_mode rt_fail_route rt_tunnel_on rt_table_live rt_release_held
+          turn_client_nets turn_client_ifaces
           RT_LOCAL_PRIO SERVER_CONF AWG_IF WGOBF_IF WGOBF_STATE TUNFAIL_CONF TUNFAIL_LOG WARP_STATE XRAY_STATE
+          TURN_WG_IF TURN_WDTT_IF TURN_CSQTT_IF TURN_WG_ADDR TURN_WDTT_NET TURN_CSQTT_NET
           EXITS_STATE T2S_UNIT T2S_TABLE WARP_TABLE XRAY_TABLE EXITS_TABLE EXITS_TABLE_BASE EXITS_TABLE_MAX)
 
 # ── Если туннель упал ─────────────────────────────────────
@@ -6385,6 +6491,24 @@ rt_fw_up() {  # устройство [nonat]
     ipt_add -t nat POSTROUTING -s "$net" -o "$dev" -j MASQUERADE -m comment --comment "$tag"
     [[ -z "$wnet" ]] || ipt_del -t nat POSTROUTING -s "$wnet" -o "$dev" -j RETURN -m comment --comment "$tag"
   fi
+  # TURN-клиенты (wgturn0/wdtt0/csqtt1) — в этот же туннель, как awg0.
+  # csqtt сам MASQUERADE-ит «всё, что не в csqtt1», и его правило перебьёт наше
+  # (NAT срабатывает по первому совпадению) — поэтому для csqtt-подсети
+  # вставляем MASQUERADE наверх: exit-трафик уйдёт в туннель, а не на WAN.
+  local tn td
+  for tn in $(turn_client_nets); do
+    if [[ "${2:-}" == nonat ]]; then
+      ipt_del -t nat POSTROUTING -s "$tn" -o "$dev" -j MASQUERADE -m comment --comment "$tag"
+    elif [[ "$tn" == "$TURN_CSQTT_NET" ]]; then
+      ipt_ins -t nat POSTROUTING -s "$tn" -o "$dev" -j MASQUERADE -m comment --comment "$tag"
+    else
+      ipt_add -t nat POSTROUTING -s "$tn" -o "$dev" -j MASQUERADE -m comment --comment "$tag"
+    fi
+  done
+  for td in $(turn_client_ifaces); do
+    ipt_ins FORWARD -i "$td" -o "$dev" -j ACCEPT -m comment --comment "$tag"
+    ipt_ins FORWARD -i "$dev" -o "$td" -j ACCEPT -m comment --comment "$tag"
+  done
   ipt_ins FORWARD -i "$AWG_IF" -o "$dev" -j ACCEPT -m comment --comment "$tag"
   ipt_ins FORWARD -i "$dev" -o "$AWG_IF" -j ACCEPT -m comment --comment "$tag"
   # MSS по MTU маршрута: у туннеля MTU меньше, а ICMP «нужна фрагментация»
@@ -6430,7 +6554,7 @@ rt_up() {  # устройство таблица peers|- [src] [nonat]
   # Удержание другого туннеля снимается последним — клиенты уже в этом
   rt_fw_up "$dev" "${5:-}" || rc=1
   if [[ "$peers" == - ]]; then
-    rt_rules_sync "$table" "$table" <<< "$net $table" || return 1
+    rt_rules_sync "$table" "$table" < <(printf '%s %s\n' "$net" "$table"; for tn in $(turn_client_nets); do printf '%s %s\n' "$tn" "$table"; done) || return 1
   else
     rt_rules_file "$peers" "$table"
   fi
@@ -6556,7 +6680,7 @@ tunnel_client() {
   case "$2${3:+|}" in
     all) peers_all "$file" ;;
     none) : > "$file" ;;
-    *) ip=$(clients_name_ip | awk -F'|' -v n="$2" '$1 == (n "") {print $2; exit}')
+    *) ip=$(all_clients_name_ip | awk -F'|' -v n="$2" '$1 == (n "") {print $2; exit}')
        [[ -n "$ip" ]] || { err "Клиента $2 нет"; return 1; }
        peers_seed "$file"
        if [[ "${3:-on}" == on ]]; then peers_has "$file" "$ip" || peers_add "$file" "$ip"
@@ -7646,7 +7770,7 @@ warp_status() {
     # Дата-центр Cloudflare, через который сейчас выходит WARP (город и страна)
     [[ ( "$st" == on || "$st" == plus ) && -n "$colo" ]] && echo -e "  Дата-центр: ${W}$(colo_label "$colo")${N}"
     [[ -n "$wip" ]] && echo -e "  Внешний IP: ${C}$wip${N}"
-    n=$(grep -c . "$WARP_PEERS" 2>/dev/null || true); total=$(clients_name_ip | wc -l)
+    n=$(grep -c . "$WARP_PEERS" 2>/dev/null || true); total=$(all_clients_name_ip | wc -l)
     echo -e "  Клиентов  : ${W}${n:-0}${N} из $total через WARP"
   elif [[ -f "$WARP_STATE.failed" ]]; then
     echo -e "  Туннель   : ${R}выключен health-check'ом (WARP не отвечал)${N}"
@@ -7798,14 +7922,22 @@ dns_localnet_up() {
 }
 
 dns_rules_up() {
-  local p i to="$DNS_PROXY_ADDR:$DNS_PROXY_PORT"
+  local p i to t
+  to=$(dns_target)   # dnsmasq, пока включены «РФ напрямую» и DNS; иначе прямо в dnscrypt
   for i in $(dns_ifaces); do
     # Сами клиенты в 127.0.0.0/8 сервера не ходят: перехваченный DNS попадает туда
     # позже (nat — после mangle). Раньше route_localnet: он без этого правила — дыра
     ipt_ins -t mangle PREROUTING -i "$i" -d 127.0.0.0/8 -j DROP -m comment --comment "$DNS_TAG"
     for p in udp tcp; do
+      # Снять прежнюю цель: смена цели (fallback) иначе оставила бы старое
+      # правило первым, и клиенты шли бы на мёртвую службу
+      for t in "$DNSMASQ_ADDR:$DNSMASQ_PORT" "$DNS_PROXY_ADDR:$DNS_PROXY_PORT"; do
+        ipt_del -t nat PREROUTING -i "$i" -p "$p" --dport 53 -j DNAT --to-destination "$t" -m comment --comment "$DNS_TAG"
+      done
       ipt_add -t nat PREROUTING -i "$i" -p "$p" --dport 53 -j DNAT --to-destination "$to" -m comment --comment "$DNS_TAG"
+      # ACCEPT на оба адреса: клиент попадает на тот, куда ведёт DNAT сейчас
       ipt_ins INPUT -i "$i" -d "$DNS_PROXY_ADDR" -p "$p" --dport "$DNS_PROXY_PORT" -j ACCEPT -m comment --comment "$DNS_TAG"
+      ipt_ins INPUT -i "$i" -d "$DNSMASQ_ADDR" -p "$p" --dport "$DNSMASQ_PORT" -j ACCEPT -m comment --comment "$DNS_TAG"
       ipt_add -t mangle PREROUTING -i "$i" -p "$p" --dport 853 -j DROP -m comment --comment "$DNS_TAG"
     done
   done
@@ -7838,12 +7970,16 @@ _dns_localnet_down() {
 
 # Снимает и правила прежних версий — они ставились без метки.
 dns_rules_down() {
-  local t p to="$DNS_PROXY_ADDR:$DNS_PROXY_PORT"
+  local t p to
+  to=$(dns_target)
   for t in nat filter mangle; do ipt_del_tagged "$t" "$DNS_TAG"; done
   for p in udp tcp; do
     ipt_del -t nat PREROUTING -i "$AWG_IF" -p "$p" --dport 53 -j DNAT --to-destination "$to"
+    ipt_del -t nat PREROUTING -i "$AWG_IF" -p "$p" --dport 53 -j DNAT --to-destination "$DNSMASQ_ADDR:$DNSMASQ_PORT"
+    ipt_del -t nat PREROUTING -i "$AWG_IF" -p "$p" --dport 53 -j DNAT --to-destination "$DNS_PROXY_ADDR:$DNS_PROXY_PORT"
     ipt_del -t nat PREROUTING -i "$AWG_IF" -p "$p" --dport 53 -j DNAT --to-destination 127.0.0.1:5300
     ipt_del INPUT -i "$AWG_IF" -d "$DNS_PROXY_ADDR" -p "$p" --dport "$DNS_PROXY_PORT" -j ACCEPT
+    ipt_del INPUT -i "$AWG_IF" -d "$DNSMASQ_ADDR" -p "$p" --dport "$DNSMASQ_PORT" -j ACCEPT
     ipt_del FORWARD -i "$AWG_IF" -p "$p" --dport 853 -j DROP
   done
   if command -v ip6tables &>/dev/null; then
@@ -7856,12 +7992,14 @@ dns_rules_down() {
 # Перехват на месте на всех интерфейсах клиентов — все правила dns_rules_up:
 # пропал один запрет DoT или TCP — часть запросов шла бы открыто
 dns_rules_ok() {
-  local i p to="$DNS_PROXY_ADDR:$DNS_PROXY_PORT"
+  local i p to
+  to=$(dns_target)
   for i in $(dns_ifaces); do
     iptables -t mangle -C PREROUTING -i "$i" -d 127.0.0.0/8 -j DROP -m comment --comment "$DNS_TAG" 2>/dev/null || return 1
     for p in udp tcp; do
       iptables -t nat -C PREROUTING -i "$i" -p "$p" --dport 53 -j DNAT --to-destination "$to" -m comment --comment "$DNS_TAG" 2>/dev/null \
         && iptables -C INPUT -i "$i" -d "$DNS_PROXY_ADDR" -p "$p" --dport "$DNS_PROXY_PORT" -j ACCEPT -m comment --comment "$DNS_TAG" 2>/dev/null \
+        && iptables -C INPUT -i "$i" -d "$DNSMASQ_ADDR" -p "$p" --dport "$DNSMASQ_PORT" -j ACCEPT -m comment --comment "$DNS_TAG" 2>/dev/null \
         && iptables -t mangle -C PREROUTING -i "$i" -p "$p" --dport 853 -j DROP -m comment --comment "$DNS_TAG" 2>/dev/null || return 1
     done
     [[ "$(cat "/proc/sys/net/ipv4/conf/$i/route_localnet" 2>/dev/null)" != 0 \
@@ -7876,6 +8014,7 @@ dns_ufw_allow() {
   for i in $(dns_ifaces); do
     for p in udp tcp; do
       ufw allow in on "$i" to "$DNS_PROXY_ADDR" port "$DNS_PROXY_PORT" proto "$p" comment "$DNS_TAG" &>/dev/null || true
+      ufw allow in on "$i" to "$DNSMASQ_ADDR" port "$DNSMASQ_PORT" proto "$p" comment "$DNS_TAG" &>/dev/null || true
     done
   done
 }
@@ -7886,7 +8025,7 @@ dns_persist_run() { dns_rules_up; }
 
 # Точка входа таймера awg-dns-healthcheck.
 dns_health_run() {
-  local ts
+  local ts i
   ts=$(date '+%F %T')
   if ! systemctl is-active --quiet dnscrypt-proxy.service && ! systemctl is-active --quiet dnscrypt-proxy.socket; then
     echo "[$ts] FAIL: dnscrypt-proxy не работает — перезапускаю" >> "$DNS_HEALTH_LOG"
@@ -7896,6 +8035,22 @@ dns_health_run() {
       +short +tries=1 +time=2 2>/dev/null | grep -qE '^[0-9]+\.'; then
     echo "[$ts] FAIL: резолв через $DNS_PROXY_ADDR не отвечает" >> "$DNS_HEALTH_LOG"
   fi
+  # dnsmasq стоит в пути DNS клиентов, пока включены «РФ напрямую» и DNS:
+  # упал — клиенты без DNS, поэтому перезапуск как у dnscrypt, а если не
+  # поднялся — DNAT ниже переключится прямо на dnscrypt (dns_target)
+  if dnsmasq_wanted; then
+    if ! dnsmasq_healthy; then
+      echo "[$ts] FAIL: $DNSMASQ_UNIT не работает — перезапускаю" >> "$DNS_HEALTH_LOG"
+      systemctl reset-failed "$DNSMASQ_UNIT" 2>/dev/null || true
+      systemctl restart "$DNSMASQ_UNIT" 2>/dev/null || true
+      for i in 1 2 3 4 5 6 7 8 9 10 11 12; do dnsmasq_healthy && break; sleep 0.25; done
+      dnsmasq_healthy || echo "[$ts] FAIL: dnsmasq не поднялся — DNS клиентов напрямую в dnscrypt, пока служба не вернётся" >> "$DNS_HEALTH_LOG"
+    fi
+    if dnsmasq_healthy && command -v dig >/dev/null && ! timeout 4 dig "@$DNSMASQ_ADDR" -p "$DNSMASQ_PORT" cloudflare.com \
+        +short +tries=1 +time=2 2>/dev/null | grep -qE '^[0-9]+\.'; then
+      echo "[$ts] FAIL: dnsmasq $DNSMASQ_ADDR:$DNSMASQ_PORT не отвечает" >> "$DNS_HEALTH_LOG"
+    fi
+  fi
   if ip link show "$AWG_IF" &>/dev/null && ! dns_rules_ok; then
     echo "[$ts] FAIL: правила перехвата пропали — восстанавливаю" >> "$DNS_HEALTH_LOG"
     dns_rules_up
@@ -7904,7 +8059,9 @@ dns_health_run() {
 }
 
 _dns_emit_helpers() {
-  local common=(AWG_IF WGOBF_IF DNS_TAG DNS_PROXY_ADDR DNS_PROXY_PORT ipt_add ipt_ins dns_ifaces dns_localnet_up dns_rules_up dns_rules_ok)
+  local common=(AWG_IF WGOBF_IF DNS_TAG DNS_PROXY_ADDR DNS_PROXY_PORT DNSMASQ_ADDR DNSMASQ_PORT DNSMASQ_UNIT \
+    DNS_PROXY_STATE RUDIRECT_CONF ipt_add ipt_ins ipt_del dns_ifaces dns_localnet_up dns_rules_up dns_rules_ok \
+    dns_installed dnsmasq_can_ipset dnsmasq_wanted dnsmasq_healthy dns_target unit_active)
   emit_script "$DNS_PERSIST_SCRIPT" 'dns_persist_run' "${common[@]}" dns_persist_run || return 1
   emit_script "$DNS_HEALTH_SCRIPT" 'dns_health_run' "${common[@]}" DNS_HEALTH_LOG dns_health_run || return 1
   write_unit awg-dns-persist.service <<EOF
@@ -8021,13 +8178,26 @@ dns_install() {  # [force] — включить поверх стороннег�
     journalctl -u "$DNS_UNIT" -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
     return 1
   fi
+  # Состояние — до правил: цель DNAT (dns_target) зависит от него
+  printf 'enabled=true\naddr=%s\nport=%s\ninstalled_at=%s\n' "$DNS_PROXY_ADDR" "$DNS_PROXY_PORT" "$(date +%s)" \
+    | write_file "$DNS_PROXY_STATE" 644
+  # «РФ напрямую» уже включено — поднимаем dnsmasq до переключения DNAT
+  if rudirect_on && ! dnsmasq_can_ipset; then
+    warn "dnsmasq без поддержки ipset — домены «РФ напрямую» будут только серверным резолвом (таймер)"
+  fi
+  if dnsmasq_wanted; then
+    if ! { need_cmds dnsmasq:dnsmasq-base && dnsmasq_up; }; then
+      rm -f "$DNS_PROXY_STATE"
+      err "dnsmasq не поднялся ($DNSMASQ_UNIT) — шифрованный DNS не включён"
+      journalctl -u "$DNSMASQ_UNIT" -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+      return 1
+    fi
+  fi
   dns_rules_down
   dns_rules_up
   dns_ufw_allow
   _dns_sysctl_write
   _dns_emit_helpers || return 1
-  printf 'enabled=true\naddr=%s\nport=%s\ninstalled_at=%s\n' "$DNS_PROXY_ADDR" "$DNS_PROXY_PORT" "$(date +%s)" \
-    | write_file "$DNS_PROXY_STATE" 644
   ok "Шифрованный DNS включён: запросы клиентов (AWG и WG + обфускатор) идут по DoH, DoT (853) закрыт"
   info "Проверка с клиента: https://1.1.1.1/help → «Using DNS over HTTPS: Yes»"
   log_info "dnscrypt-proxy включён"
@@ -8038,9 +8208,13 @@ dns_restart() {
   # после череды падений systemd не даёт запустить службу («start request repeated too quickly»)
   systemctl reset-failed "$DNS_UNIT" &>/dev/null || true
   systemctl restart "$DNS_SOCKET" "$DNS_UNIT" &>/dev/null || true
-  iface_up && dns_rules_up
   if _dns_wait_ready; then ok "dnscrypt-proxy перезапущен и отвечает"
   else err "dnscrypt-proxy не отвечает: journalctl -u $DNS_UNIT -n 20"; return 1; fi
+  if dnsmasq_wanted && ! dnsmasq_up; then
+    err "dnsmasq не поднялся: journalctl -u $DNSMASQ_UNIT -n 20"; return 1
+  fi
+  iface_up && dns_rules_up
+  return 0
 }
 
 dns_status() {
@@ -8052,6 +8226,10 @@ dns_status() {
   if dns_rules_ok; then echo -e "  Перехват  : ${G}● DNS клиентов AWG и WG + обфускатора — через DoH, DoT закрыт${N}"
   elif dns_installed; then echo -e "  Перехват  : ${R}▲ правил нет — Перезапустить (2)${N}"
   else echo -e "  Перехват  : ${D}○ выключен${N}"; fi
+  if dnsmasq_wanted; then
+    if dnsmasq_healthy; then echo -e "  Домены    : ${G}● через dnsmasq${N} ${D}($DNSMASQ_ADDR:$DNSMASQ_PORT → $DNS_PROXY_ADDR:$DNS_PROXY_PORT)${N}"
+    else echo -e "  Домены    : ${Y}▲ dnsmasq не работает — DNS напрямую в dnscrypt, сторож перезапустит${N}"; fi
+  fi
   unit_active awg-dns-healthcheck.timer && echo -e "  Health    : ${G}● раз в 2 минуты${N}"
   names=$(sed -n 's/^server_names[[:space:]]*=[[:space:]]*//p' "$DNS_PROXY_CONF" 2>/dev/null | tr -d "[]'\"" | head -1)
   [[ -n "$names" ]] && echo -e "  Резолверы : ${C}$names${N}"
@@ -8126,6 +8304,7 @@ dns_uninstall() {  # [purge] — удалить и пакет
   rm -f "$DNS_HEALTH_SCRIPT" "$DNS_PERSIST_SCRIPT" "$DNS_SYSCTL"
   dns_rules_down
   fw_saved_forget "$DNS_TAG"
+  dnsmasq_down
   if command -v ufw &>/dev/null; then
     ufw_delete_matching "$DNS_TAG"
     for i in $(dns_ifaces); do
@@ -8170,6 +8349,162 @@ do_dns_menu() {
     esac
     pause
   done
+}
+
+# ═════ dnsmasq ═════
+# dnsmasq перед dnscrypt-proxy: домены режима «РФ напрямую» → набор ipset.
+#
+# Схема: пока включены и «РФ напрямую», и шифрованный DNS, клиентский DNS
+# (DNAT с awg0/wgobf0) приходит на dnsmasq 127.0.2.2:5354. dnsmasq пересылает
+# все запросы в dnscrypt-proxy (127.0.2.1:53) — поведение клиентов не меняется.
+# Для доменов из direct.list dnsmasq добавляет IP ответа в набор awg2-dom-direct
+# (директива ipset=), а iptables по нему ставит метку «РФ напрямую».
+# Раньше домены разрешались один раз через getent при apply (rudirect.sh,
+# _rud_user_cidrs) и устаревали до следующего обновления; теперь — по ответу DNS.
+#
+# Служба живёт только при обоих включённых режимах: без «РФ напрямую» домены
+# некуда применять, без шифрованного DNS dnsmasq никто не спрашивает. При
+# выключении любого из них DNAT возвращается прямо в dnscrypt, юнит снимается.
+# dnsmasq не слушает внешние адреса: только DNSMASQ_ADDR (127.0.2.2).
+
+# Домены из direct.list (читает rudirect: тот же список, что и у режима)
+_dnsmasq_domains() { _rud_domains; }
+
+# Умеет ли dnsmasq добавлять адреса в ipset (иначе домены через DNS не работают)
+dnsmasq_can_ipset() {
+  command -v dnsmasq &>/dev/null || return 1
+  dnsmasq --version 2>/dev/null | grep -qw ipset
+}
+
+# Нужен ли dnsmasq: «РФ напрямую» включено, шифрованный DNS настроен и сборка
+# dnsmasq умеет ipset. Флаг режима читается прямо из его conf — так предикат
+# можно встраивать в служебные скрипты, не таща туда весь модуль rudirect.
+dnsmasq_wanted() {
+  dns_installed && dnsmasq_can_ipset \
+    && [[ "$(sed -n 's/^ON=//p' "$RUDIRECT_CONF" 2>/dev/null | tail -1)" == 1 ]]
+}
+
+# Живой ли dnsmasq. systemd — источник правды: упавшая или перезапускающаяся
+# служба (activating) считается нездоровой.
+dnsmasq_healthy() { unit_active "$DNSMASQ_UNIT"; }
+
+# Куда вести DNS клиентов: на dnsmasq, пока он нужен и жив, иначе прямо в
+# dnscrypt. Так падение dnsmasq не оставляет клиентов без DNS: сторож
+# переставит DNAT на dnscrypt, а когда служба вернётся — обратно.
+dns_target() {
+  if dnsmasq_wanted && dnsmasq_healthy; then echo "$DNSMASQ_ADDR:$DNSMASQ_PORT"
+  else echo "$DNS_PROXY_ADDR:$DNS_PROXY_PORT"; fi
+}
+
+# Человекочитаемый режим доменного пути (для меню, панели и API):
+# dnsmasq — работает; fallback — нужен, но не поднят; no-ipset — сборка dnsmasq
+# без ipset; off — режим или DNS выключены.
+dnsmasq_mode() {
+  if dnsmasq_wanted; then dnsmasq_healthy && echo dnsmasq || echo fallback; return; fi
+  if dns_installed && [[ "$(sed -n 's/^ON=//p' "$RUDIRECT_CONF" 2>/dev/null | tail -1)" == 1 ]] \
+     && ! dnsmasq_can_ipset; then echo no-ipset; return; fi
+  echo off
+}
+
+# Генерация конфига: по одной строке ipset на домен.
+# Набор direct — «напрямую» (main), tunnel — «через туннель» (ничего не ставим:
+# домен из tunnel.list в direct.list не попадает, списки взаимоисключающие).
+_dnsmasq_render() {
+  local d
+  echo "# Сгенерирован awg2 (dnsmasq перед dnscrypt). Ручные правки будут перезаписаны."
+  echo "port=$DNSMASQ_PORT"
+  echo "listen-address=$DNSMASQ_ADDR"
+  echo "bind-interfaces"
+  echo "no-resolv"
+  echo "no-hosts"
+  # Пустые user=/group= — не менять права процесса. По умолчанию dnsmasq сбрасывает
+  # gid на «dip» и падает, если сменить его нельзя (песочница, контейнер)
+  echo "user="
+  echo "group="
+  echo "server=$DNS_PROXY_ADDR#$DNS_PROXY_PORT"
+  echo "cache-size=2000"
+  while IFS= read -r d; do
+    [[ -n "$d" ]] && echo "ipset=/$d/$DNSMASQ_SET4"
+  done < <(_rud_domains)
+}
+
+# Набор для доменов. TTL — чтобы адреса, которых домен больше не отдаёт, не
+# оставались «напрямую» навсегда: dnsmasq кладёт запись с таймаутом набора.
+_dnsmasq_sets() {
+  command -v ipset &>/dev/null || return 1
+  ipset create "$DNSMASQ_SET4" hash:ip family inet timeout "$DNSMASQ_TTL" -exist 2>/dev/null || return 1
+}
+
+dnsmasq_write_conf() {
+  mkdir -p "$(dirname "$DNSMASQ_CONF")"
+  _dnsmasq_render > "$DNSMASQ_CONF.tmp" && mv -f "$DNSMASQ_CONF.tmp" "$DNSMASQ_CONF"
+  chmod 644 "$DNSMASQ_CONF"
+}
+
+dnsmasq_install_unit() {
+  write_unit "$DNSMASQ_UNIT" <<EOF
+[Unit]
+Description=AWG Toolza — dnsmasq перед dnscrypt (домены РФ напрямую)
+After=network-online.target $DNS_UNIT
+Wants=network-online.target
+
+[Service]
+ExecStartPre=/usr/sbin/dnsmasq --test -C $DNSMASQ_CONF
+ExecStart=/usr/sbin/dnsmasq -k -C $DNSMASQ_CONF
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl enable "$DNSMASQ_UNIT" &>/dev/null || true
+}
+
+# Поднять dnsmasq и убедиться, что он живой: цель DNAT переключают только после.
+dnsmasq_up() {
+  local i
+  _dnsmasq_sets || return 1
+  dnsmasq_write_conf || return 1
+  dnsmasq_install_unit
+  systemctl reset-failed "$DNSMASQ_UNIT" &>/dev/null || true
+  systemctl restart "$DNSMASQ_UNIT" &>/dev/null || true
+  for i in $(seq 1 20); do unit_active "$DNSMASQ_UNIT" && return 0; sleep 0.25; done
+  return 1
+}
+
+dnsmasq_down() {
+  remove_unit "$DNSMASQ_UNIT"
+  rm -f "$DNSMASQ_CONF"
+  return 0
+}
+
+# Перечитать домены (список правили или обновили). Вызывать после записи списков.
+# Перезапускает службу только если набор доменов в конфиге реально изменился:
+# правки IP-записей и «Telegram напрямую» DNS не трогают.
+_dnsmasq_conf_same() {
+  local tmp rc
+  tmp="$DNSMASQ_CONF.check.$$"
+  _dnsmasq_render > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  cmp -s "$tmp" "$DNSMASQ_CONF"
+  rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
+dnsmasq_refresh() {
+  dnsmasq_wanted || return 0
+  # Набор мог пропасть (ребут): dnsmasq ищет его по имени при добавлении,
+  # перезапуск для этого не нужен
+  _dnsmasq_sets || return 1
+  if _dnsmasq_conf_same && dnsmasq_healthy; then return 0; fi
+  dnsmasq_up
+}
+
+# Привести службу в соответствие режиму: после обновления, перезагрузки или
+# восстановления из бэкапа. Ничего не меняет, если уже всё поднято.
+dnsmasq_ensure() {
+  dnsmasq_wanted || return 0
+  need_cmds dnsmasq:dnsmasq-base || return 1
+  dnsmasq_refresh
 }
 
 # ═════ cascade ═════
@@ -8788,7 +9123,7 @@ xray_main_set() {  # тег
 xray_client_out() {  # имя тег|default
   local name="$1" tag="$2" ip old new
   xray_installed || { err "Xray не установлен"; return 1; }
-  ip=$(clients_name_ip | awk -F'|' -v n="$name" '$1 == (n "") {print $2; exit}')
+  ip=$(all_clients_name_ip | awk -F'|' -v n="$name" '$1 == (n "") {print $2; exit}')
   [[ -n "$ip" ]] || { err "Клиента $name нет"; return 1; }
   if [[ "$tag" != default ]]; then
     xray_tags | grep -qxF "$tag" || { err "Выхода $tag нет"; return 1; }
@@ -8822,7 +9157,7 @@ xray_client_outs() {
   while IFS='|' read -r name ip; do
     line=$(grep -E "^${ip//./\\.}\|" "$XRAY_PEERS" | head -1)
     [[ -n "$line" ]] && echo "$name|$ip|${line#*|}"
-  done < <(clients_name_ip)
+  done < <(all_clients_name_ip)
   return 0
 }
 
@@ -10145,7 +10480,7 @@ xray_status() {
     echo -e "  ${D}  ${XRAY_CHECK_HINT^}${N}"
   elif ip link show "$XRAY_IF" &>/dev/null; then
     echo -e "  Туннель   : ${G}● включён${N} ${D}($(xray_state_get tun_mode))${N}"
-    n=$(grep -c . "$XRAY_PEERS" 2>/dev/null || true); total=$(clients_name_ip | wc -l)
+    n=$(grep -c . "$XRAY_PEERS" 2>/dev/null || true); total=$(all_clients_name_ip | wc -l)
     echo -e "  Клиентов  : ${W}${n:-0}${N} из $total через Xray"
   elif [[ -f "$XRAY_STATE" ]]; then
     echo -e "  Туннель   : ${R}▲ включён, но не запущен${N} — «Перезапустить»; не поднимется — «Диагностика»"
@@ -10359,7 +10694,9 @@ do_xray_menu() {
 # tun2socks: все клиенты AWG уходят через внешний SOCKS5-прокси.
 # tun0 поднимает tun2socks, маршруты ставит скрипт из ExecStartPost —
 # поэтому после перезагрузки туннель восстанавливается целиком.
-# Маршрутизируется вся подсеть клиентов (таблица 100), без выбора клиентов.
+# Остановка/рестарт службы правила ядра не снимает (A3): их убирает только
+# явное выключение (t2s_down). Маршрутизируется вся подсеть клиентов
+# (таблица 100), без выбора клиентов.
 
 t2s_proxy() { head -1 "$T2S_CONF" 2>/dev/null | tr -d '[:space:]'; }
 
@@ -10435,7 +10772,6 @@ Wants=network-online.target
 [Service]
 ExecStart=$T2S_BIN --device tun://$T2S_IF --proxy socks5://$proxy --loglevel warn
 ExecStartPost=$T2S_ROUTING_SCRIPT start
-ExecStopPost=$T2S_ROUTING_SCRIPT stop
 Restart=on-failure
 RestartSec=3
 
@@ -10644,7 +10980,7 @@ _exits_peer_want() {  # строка «живые ноды через пробе
 # Правила клиентов — по спискам и режиму: недостающие добавить, лишние снять.
 # Маршруты персональных таблиц ставит _exits_peer_want раньше правил.
 _exits_rules_apply() {  # живые ноды...
-  local line net want="" t
+  local line net want="" t tn
   # Клиенты WG + обфускатора — своим списком, при любом режиме клиентов AWG
   if [[ -f "$EXITS_PEERS.wgobf" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do want+="$(_exits_peer_want "$line" "$*")"$'\n'; done < "$EXITS_PEERS.wgobf"
@@ -10653,9 +10989,13 @@ _exits_rules_apply() {  # живые ноды...
     if [[ -f "$EXITS_PEERS" ]]; then
       while IFS= read -r line || [[ -n "$line" ]]; do want+="$(_exits_peer_want "$line" "$*")"$'\n'; done < "$EXITS_PEERS"
     fi
+    # TURN (wdtt/csqtt) — без per-client выбора: держим их на общем выходе
+    for tn in "$TURN_WDTT_NET" "$TURN_CSQTT_NET"; do want+="$tn $EXITS_TABLE"$'\n'; done
   else
     net=$(server_net) || return 1
     want+="$net $EXITS_TABLE"$'\n'
+    # TURN-клиенты (wgturn0/wdtt0/csqtt1) — тем же общим выходом, что и awg0
+    for tn in $(turn_client_nets); do want+="$tn $EXITS_TABLE"$'\n'; done
   fi
   # shellcheck disable=SC2046  # номера таблиц — по словам
   rt_rules_sync "$EXITS_TABLE" "$EXITS_TABLE" $(seq "$EXITS_TABLE_BASE" "$EXITS_TABLE_MAX") <<< "$want"
@@ -11137,7 +11477,7 @@ exits_list() {  # [fast] — без проверки выхода в интер�
     fi
   done
   if exits_is_up; then
-    sample=$(clients_name_ip | head -1 | cut -d'|' -f2)
+    sample=$(all_clients_name_ip | head -1 | cut -d'|' -f2)
     [[ -n "$sample" ]] && echo -e "  ${D}Маршрут клиента $sample: $(ip route get 1.1.1.1 from "$sample" iif "$AWG_IF" 2>/dev/null | head -1)${N}"
   fi
 }
@@ -11241,10 +11581,10 @@ exits_client() {
     fi
     exits_state_set mode peers
     exits_reapply
-    ok "Через exit-ноды: $(grep -c . "$EXITS_PEERS" || true) из $(clients_name_ip | grep -c . || true)"
+    ok "Через exit-ноды: $(grep -c . "$EXITS_PEERS" || true) из $(all_clients_name_ip | grep -c . || true)"
     return 0
   fi
-  ip=$(clients_name_ip | awk -F'|' -v n="$1" '$1 == (n "") {print $2; exit}')
+  ip=$(all_clients_name_ip | awk -F'|' -v n="$1" '$1 == (n "") {print $2; exit}')
   [[ -n "$ip" ]] || { err "Клиента $1 нет"; return 1; }
   # Из «все клиенты» в «выбранные»: список — все клиенты (свои ноды остаются),
   # а не то, что лежало в файле. После «никто» или сброса сервера он пуст, и
@@ -11338,7 +11678,7 @@ exits_peers_menu() {
   fi
   while true; do
     peers_sync "$EXITS_PEERS"
-    mapfile -t rows < <(clients_name_ip)
+    mapfile -t rows < <(all_clients_name_ip)
     (( ${#rows[@]} )) || { warn "Клиентов нет"; return 0; }
     echo ""
     hdr "Клиенты через exit-ноды"
@@ -13522,6 +13862,1390 @@ wgobf_cli() {
   esac
 }
 
+# ═════ turn ═════
+# TURN-транспорт: клиент уходит к публичному TURN-релею (VK и др.) и уже оттуда
+# трафик приходит на сервер. Полезно там, где прямой доступ к серверу закрыт, а
+# разрешены только медиа-сервисы. Внутри — WireGuard: релей видит только
+# зашифрованный DTLS/SRTP поток, а пакеты отдаются серверу WireGuard рядом.
+#
+# Варианты (сервер — внешний бинарь, код не копируется, GPL-3.0 / PolyForm):
+#   srtp  — anton48/vk-turn-proxy -srtp: iOS (SRTP);
+#   wdtt  — amurcanov/proxy-turn-vk-android: iOS SRTP-WRAP-A (WG встроен);
+#   csqtt — amurcanov/csqtt: Android (csqtt; WG отсутствует).
+#
+# Порт TURN открыт наружу (UDP): релей подключается к серверу по публичному
+# адресу. Отдаёт трафик на 127.0.0.1:<порт awg0> — прямого WireGuard-входа
+# снаружи не добавляется. Клиенту нужен приложение/клиент TURN (не штатный AWG).
+
+# Все варианты серверов TURN (порядок — как в меню iOS-клиента/таблице).
+# cac (Legacy) убран: не даёт трафик; wrap (Moroka8) и freeturn (FreeTurn) — низкая
+# скорость; wingsv (WINGS V) — Android закрыт csqtt.
+turn_variants() { echo "srtp wdtt csqtt"; }
+_turn_is_variant() { case " $(turn_variants) " in *" ${1:-} "*) return 0 ;; esac; return 1; }
+
+_turn_bin() {  # вариант → путь к бинарю
+  case "$1" in
+    cac) echo "$TURN_BIN_DIR/server-cacggghp" ;;
+    srtp) echo "$TURN_BIN_DIR/server-srtp" ;;
+    wdtt) echo "$TURN_BIN_DIR/server-wdtt" ;;
+    csqtt) echo "$TURN_BIN_DIR/server-csqtt" ;;
+  esac
+}
+_turn_unit() {
+  case "$1" in cac) echo "$TURN_UNIT_CAC" ;; srtp) echo "$TURN_UNIT_SRTP" ;; *) echo "awg2-turn-$1.service" ;; esac
+}
+_turn_repo() {
+  case "$1" in
+    srtp) echo "$TURN_REPO_SRTP" ;;
+    wdtt) echo "$TURN_REPO_WDTT" ;; csqtt) echo "$TURN_REPO_CSQTT" ;;
+  esac
+}
+_turn_label() {
+  case "$1" in
+    srtp) echo "anton48 SRTP (iOS)" ;;
+    wdtt) echo "SRTP-WRAP-A (WDTT)" ;;
+    csqtt) echo "csqtt (amurcanov)" ;;
+  esac
+}
+_turn_port_default() {
+  case "$1" in
+    srtp) echo "$TURN_PORT_SRTP" ;;
+    wdtt) echo "$TURN_PORT_WDTT" ;; csqtt) echo "$TURN_PORT_CSQTT" ;;
+  esac
+}
+# Допустимые режимы варианта (первый — умолчание); пусто — режимов нет
+_turn_modes() {
+  case "$1" in
+    cac) echo "udp vless" ;;
+    srtp) echo "srtp" ;;
+    *) echo "" ;;
+  esac
+}
+# Внутренние порты WDTT/csqtt (у каждого свой встроенный WireGuard/панель)
+turn_wdtt_wg_port() { local p; p=$(turn_get wdtt_wg_port); [[ "$p" =~ ^[0-9]{2,5}$ ]] && echo "$p" || echo 56011; }
+turn_csqtt_web_port() { local p; p=$(turn_get csqtt_web_port); [[ "$p" =~ ^[0-9]{2,5}$ ]] && echo "$p" || echo 56012; }
+
+# Подсети и интерфейсы TURN-транспортов — для маршрутизации (РФ напрямую,
+# выходные ноды) так же, как awg0: wgturn0 (srtp), wdtt0 (WDTT), csqtt1 (csqtt).
+turn_client_nets() { echo "${TURN_WG_ADDR%.*}.0/24 $TURN_WDTT_NET $TURN_CSQTT_NET"; }
+turn_client_ifaces() { echo "$TURN_WG_IF $TURN_WDTT_IF $TURN_CSQTT_IF"; }
+# Клиенты TURN обычного WG (имя|адрес) — для per-client маршрутизации, как у awg0
+turn_clients_name_ip() { turn_wg_client_rows 2>/dev/null | awk -F'\t' '$1 != "" && $2 != "" {print $1"|"$2}'; }
+
+turn_port() {  # профиль → порт (из state, иначе умолчание)
+  local p
+  p=$(sed -n "s/^$1_port=//p" "$TURN_STATE" 2>/dev/null | tail -1)
+  [[ "$p" =~ ^[0-9]{2,5}$ ]] && echo "$p" || _turn_port_default "$1"
+}
+
+# Режим варианта: берём из state, если он входит в допустимые; иначе — умолчание
+turn_mode() {
+  local m modes def; modes=$(_turn_modes "$1"); def=${modes%% *}
+  m=$(sed -n "s/^$1_mode=//p" "$TURN_STATE" 2>/dev/null | tail -1)
+  if [[ -n "$m" && " $modes " == *" $m "* ]]; then echo "$m"; else echo "$def"; fi
+}
+turn_set_mode() { turn_set "$1_mode" "$2"; }
+
+# Сменить режим с проверками и сразу применить: при отсутствии ключа (WRAP/obf)
+# сгенерируем его; cac→vless требует порт Xray (из конфига или заданный).
+turn_mode_apply() {  # вариант режим [порт VLESS]
+  local p="$1" m="$2" port="${3:-}"
+  _turn_is_variant "$p" || { err "Вариант: $(turn_variants)"; return 1; }
+  [[ " $(_turn_modes "$p") " == *" $m "* ]] || { err "Режимы $p: $(_turn_modes "$p")"; return 1; }
+  case "$p:$m" in
+    cac:vless)
+      [[ -n "$port" ]] && { valid_port "$port" || { err "Порт: 1-65535"; return 1; }; turn_set cac_vless_port "$port"; }
+      [[ -n "$(_turn_backend_port_xray)" ]] || { err "Не найден inbound Xray — укажи порт VLESS (настроить: Туннели → Xray)"; return 1; } ;;
+  esac
+  turn_set_mode "$p" "$m"
+  if turn_on "$p"; then turn_up "$p" "$(turn_port "$p")"; else ok "TURN ($p): $(_turn_type_label "$p")"; fi
+  turn_wg_relink_auto >/dev/null 2>&1 || true
+}
+_turn_backend_port_xray() { turn_xray_port || turn_get cac_vless_port; }
+
+# Ссылка автоподключения для iOS (vkturnproxy://import?data=base64)
+turn_link_ios() {  # вариант клиент vk-ссылка
+  local p="$1" c="$2" vk="$3" f priv addr peer psk dns
+  _turn_is_variant "$p" || { err "Вариант: $(turn_variants)"; return 1; }
+  f=$(client_file "${c:-}" 2>/dev/null) || true
+  [[ -f "$f" ]] || { err "Клиента ${c:-?} нет"; return 1; }
+  [[ -n "$vk" ]] || { err "Нужна ссылка на звонок VK"; return 1; }
+  priv=$(sed -n 's/^[[:space:]]*PrivateKey[[:space:]]*=[[:space:]]*//p' "$f" | head -1)
+  addr=$(sed -n 's/^[[:space:]]*Address[[:space:]]*=[[:space:]]*//p' "$f" | head -1); addr="${addr%%,*}"
+  peer=$(sed -n 's/^[[:space:]]*PublicKey[[:space:]]*=[[:space:]]*//p' "$f" | head -1)
+  psk=$(sed -n 's/^[[:space:]]*PresharedKey[[:space:]]*=[[:space:]]*//p' "$f" | head -1)
+  dns=$(sed -n 's/^[[:space:]]*DNS[[:space:]]*=[[:space:]]*//p' "$f" | head -1); dns="${dns:-1.1.1.1}"
+  case "$p" in
+    wdtt|csqtt) : ;;   # WG-настройки выдаёт сервер — ключи клиента не нужны
+    *) [[ -n "$priv" && -n "$peer" && -n "$addr" ]] || { err "В конфиге клиента нет ключей/адреса"; return 1; } ;;
+  esac
+  turn_link_for "$p" "$priv" "$addr" "$peer" "$psk" "$dns" "$vk" "" "$c"
+}
+
+# Публичный адрес для клиентов: ручной важнее авто (авто видит выход VPN)
+turn_public_ip() {
+  local ip
+  ip=$(turn_get public_ip)
+  [[ -n "$ip" ]] && { echo "$ip"; return 0; }
+  public_ip_cached
+}
+
+# Порт Xray VLESS (для cac -vless): из конфига Xray, если он есть
+turn_xray_port() {
+  local f="$XRAY_DIR/config.json"
+  [[ -f "$f" ]] || return 1
+  python3 - "$f" <<'PY' 2>/dev/null
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    for i in d.get("inbounds", []):
+        if i.get("protocol") in ("vless", "vmess") and i.get("port"):
+            print(i["port"]); break
+except Exception:
+    pass
+PY
+}
+
+# Куда лить: порт AWG (awg0) или свой (например, отдельный обычный WireGuard)
+turn_backend() {  # профиль → порт или пусто
+  local b
+  b=$(sed -n "s/^$1_backend=//p" "$TURN_STATE" 2>/dev/null | tail -1)
+  [[ "$b" =~ ^[0-9]{2,5}$ ]] && echo "$b"
+}
+turn_set_backend() {  # профиль порт|auto
+  local p="$1" v="${2:-}"
+  if [[ "$v" == auto || -z "$v" ]]; then
+    { grep -v "^${p}_backend=" "$TURN_STATE" 2>/dev/null || true; } | write_file "$TURN_STATE" 600
+  else
+    valid_port "$v" || { err "Порт: 1-65535"; return 1; }
+    turn_set "${p}_backend" "$v"
+  fi
+  if turn_on "$p"; then turn_up "$p" "$(turn_port "$p")"; else ok "TURN ($p): назначение обновлено"; fi
+  turn_wg_relink_auto >/dev/null 2>&1 || true
+}
+
+_turn_type_label() {  # профиль
+  case "$1:$(turn_mode "$1")" in
+    cac:udp) echo "Legacy (cacggghp)" ;;
+    cac:vless) echo "Legacy + VLESS (cacggghp)" ;;
+    srtp:srtp) echo "SRTP (anton48)" ;;
+    wdtt:*) echo "SRTP-WRAP-A (WDTT)" ;;
+    csqtt:*) echo "csqtt (amurcanov)" ;;
+  esac
+}
+
+turn_get() { sed -n "s/^$1=//p" "$TURN_STATE" 2>/dev/null | tail -1; }
+turn_set() {  # КЛЮЧ ЗНАЧЕНИЕ
+  mkdir -p "$TURN_DIR" && chmod 700 "$TURN_DIR"
+  { grep -v "^$1=" "$TURN_STATE" 2>/dev/null || true; printf '%s=%s\n' "$1" "$2"; } \
+    | write_file "$TURN_STATE" 600
+}
+turn_on()  { [[ "$(turn_get "$1")" == 1 ]]; }
+turn_active() { unit_active "$(_turn_unit "$1")"; }
+turn_listening() { ss -Huln "sport = :$(turn_port "$1")" 2>/dev/null | grep -q .; }
+_turn_backend_port() {  # профиль → порт назначения (awg0, Xray или свой)
+  if [[ "$1" == cac && "$(turn_mode cac)" == vless ]]; then
+    turn_xray_port || turn_get cac_vless_port
+  else
+    turn_backend "$1" || server_port
+  fi
+}
+turn_target() {
+  local p="$1" port backend
+  port=$(turn_port "$p")
+  case "$p" in
+    wdtt) echo "UDP $port → DTLS, встроенный WG :$(turn_wdtt_wg_port)"; return ;;
+    csqtt) echo "UDP $port → csqtt (встроенный WG, панель :$(turn_csqtt_web_port))"; return ;;
+  esac
+  backend=$(_turn_backend_port "$p")
+  if [[ "$p" == cac && "$(turn_mode cac)" == vless ]]; then
+    echo "TURN $port → VLESS 127.0.0.1:${backend:-?}"
+  else
+    echo "UDP $port → 127.0.0.1:${backend:-?}"
+  fi
+}
+turn_bin_date() { stat -c %y "$(_turn_bin "$1")" 2>/dev/null | cut -d. -f1; }
+turn_log() {  # профиль [строк]
+  local p="$1" n="${2:-40}"
+  case "$p" in
+    srtp) [[ -f /var/log/awg2-turn-srtp.log ]] && tail -n "$n" /var/log/awg2-turn-srtp.log \
+            || journalctl -u "$(_turn_unit "$p")" -n "$n" --no-pager 2>/dev/null ;;
+    *) journalctl -u "$(_turn_unit "$p")" -n "$n" --no-pager 2>/dev/null ;;
+  esac
+}
+
+# Последний блок conn-stats (srtp) — скорость/соединения для панели
+turn_stats() {  # профиль
+  local p="$1" f=/var/log/awg2-turn-srtp.log n
+  if [[ "$p" == srtp && -f "$f" ]]; then
+    n=$(grep -nE "conn-stats.*(conns=|NumConns)" "$f" 2>/dev/null | tail -1 | cut -d: -f1)
+    if [[ -n "$n" ]]; then sed -n "${n},$((n + 26))p" "$f"
+    else echo "Статистики пока нет — не было завершённых подключений."; fi
+  else
+    echo "Статистика доступна для профиля srtp (conn-stats в журнале)."
+  fi
+}
+
+# ExecStart варианта (чистая функция — удобно проверять)
+_turn_exec() {  # вариант порт порт_назначения [режим]
+  local p="$1" port="$2" wg="$3" mode="${4:-}" flags=""
+  [[ -z "$mode" ]] && mode=$(turn_mode "$p")
+  case "$p" in
+    cac)
+      [[ "$mode" == vless ]] && flags=" -vless"
+      echo "$(_turn_bin cac) -listen 0.0.0.0:$port -connect 127.0.0.1:$wg$flags" ;;
+    srtp)
+      echo "$(_turn_bin srtp) -listen 0.0.0.0:$port -connect 127.0.0.1:$wg -srtp -logfile /var/log/awg2-turn-srtp.log" ;;
+    wdtt)
+      echo "$(_turn_bin wdtt) -listen 0.0.0.0:$port -wg-port $(turn_wdtt_wg_port) -config-dir /etc/wdtt -password $(turn_get wdtt_pass) -dns 1.1.1.1" ;;
+    csqtt)
+      echo "$(_turn_bin csqtt) --listen 0.0.0.0:$port --web-port $(turn_csqtt_web_port) --config-dir /etc/csqtt --password $(turn_get csqtt_pass) --web-user admin --web-pass $(turn_csqtt_webpass) --public-ip $(turn_public_ip) --dns 1.1.1.1" ;;
+  esac
+}
+
+turn_install() {  # вариант
+  local p="${1:-}" bin asset repo arch
+  _turn_is_variant "$p" || { err "Вариант: $(turn_variants)"; return 1; }
+  case "$p" in wdtt|csqtt) turn_install_special "$p" && return 0 || return 1 ;; esac
+  arch=$(go_arch); [[ -n "$arch" ]] || { err "Архитектура $(uname -m) не поддерживается"; return 1; }
+  bin=$(_turn_bin "$p"); repo=$(_turn_repo "$p"); asset="server-linux-$arch"
+  need_cmds curl:curl || return 1
+  mkdir -p "$TURN_BIN_DIR"
+  info "Скачиваю $repo ($asset)..."
+  gh_fetch "https://github.com/$repo/releases/latest/download/$asset" "$bin.tmp" 500000 elf \
+    || { err "Не скачался $repo/$asset"; rm -f "$bin.tmp"; return 1; }
+  install -m 755 "$bin.tmp" "$bin" && rm -f "$bin.tmp"
+  ok "TURN ($p) установлен: $("$bin" -h 2>&1 | head -1 || true)"
+}
+
+# WDTT (WG встроен) и csqtt (WG нет) не публикуют готовый linux-сервер в релизах:
+# у WDTT — исходники Go в ассетах APK, у csqtt — Rust-бинарник внутри APK.
+turn_install_special() {  # wdtt|csqtt
+  case "$1" in
+    wdtt) turn_install_wdtt ;;
+    csqtt) turn_install_csqtt ;;
+    *) return 1 ;;
+  esac
+}
+
+# Go нужен только для сборки WDTT-сервера; ставим в /usr/local/go
+turn_install_go() {
+  command -v go &>/dev/null && return 0
+  local arch ver
+  arch=$(uname -m); case "$arch" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) return 1 ;; esac
+  ver=$(curl -fsSL "https://go.dev/VERSION?m=text" 2>/dev/null | head -1)
+  [[ "$ver" == go* ]] || ver=go1.25.4
+  info "Ставлю $ver (для сборки WDTT)..."
+  curl -fsSL "https://go.dev/dl/${ver}.linux-${arch}.tar.gz" -o /tmp/go.tgz || return 1
+  rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz || { rm -f /tmp/go.tgz; return 1; }
+  rm -f /tmp/go.tgz
+  ln -sf /usr/local/go/bin/go /usr/local/bin/go
+  export PATH="$PATH:/usr/local/go/bin"
+  go version
+}
+
+turn_install_wdtt() {
+  local bin="$TURN_BIN_DIR/server-wdtt" tmp srcdir
+  need_cmds curl:curl tar:tar || return 1
+  mkdir -p "$TURN_BIN_DIR"
+  turn_install_go || { err "Не удалось поставить Go для сборки WDTT"; return 1; }
+  tmp=$(mktemp -d) || return 1
+  info "Скачиваю исходники WDTT..."
+  curl -fsSL "https://codeload.github.com/amurcanov/proxy-turn-vk-android/tar.gz/refs/heads/main" -o "$tmp/src.tgz" \
+    || { err "Не скачались исходники WDTT"; rm -rf "$tmp"; return 1; }
+  tar -xzf "$tmp/src.tgz" -C "$tmp" || { err "Не распаковались исходники WDTT"; rm -rf "$tmp"; return 1; }
+  srcdir=$(find "$tmp" -type d -path '*/assets/linux-server' 2>/dev/null | head -1)
+  [[ -n "$srcdir" ]] || { err "Не найден linux-server в исходниках"; rm -rf "$tmp"; return 1; }
+  ( cd "$srcdir" && PATH="$PATH:/usr/local/go/bin" HOME="$tmp" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/gopath/pkg/mod" GOCACHE="$tmp/gocache" GOFLAGS=-mod=mod go build -o "$bin" . ) \
+    || { err "Сборка WDTT не удалась"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"; chmod 755 "$bin"
+  ok "TURN (wdtt) установлен: $("$bin" -h 2>&1 | head -1 || true)"
+}
+
+turn_install_csqtt() {
+  local bin="$TURN_BIN_DIR/server-csqtt" ver=2.5.0 apk
+  need_cmds curl:curl python3:python3 || return 1
+  apk="/tmp/csqtt-$ver.apk"
+  mkdir -p "$TURN_BIN_DIR"
+  info "Скачиваю CSQTT APK ($ver)..."
+  curl -fsSL "https://github.com/amurcanov/csqtt/releases/download/v$ver/CSQTT-universal.apk" -o "$apk" \
+    || { err "Не скачался APK csqtt"; return 1; }
+  python3 - "$apk" "$bin" <<'PY'
+import sys, zipfile, shutil
+apk, out = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk) as z, z.open("assets/csqtt-linux-amd64") as src, open(out, "wb") as dst:
+    shutil.copyfileobj(src, dst)
+PY
+  if [[ ! -s "$bin" ]]; then err "В APK не найден assets/csqtt-linux-amd64"; rm -f "$apk"; return 1; fi
+  rm -f "$apk"; chmod 755 "$bin"
+  ok "TURN (csqtt) установлен: $("$bin" --help 2>&1 | head -1 || true)"
+}
+
+_turn_write_unit() {  # вариант порт
+  local p="$1" port="$2" backend mode exec
+  case "$p" in
+    wdtt|csqtt) backend="-" ;;
+    *) backend=$(_turn_backend_port "$p"); [[ -n "$backend" ]] || { err "Нет порта назначения (для VLESS нужен Xray)"; return 1; } ;;
+  esac
+  mode=$(turn_mode "$p")
+  # Пароль владельца wdtt/csqtt — свой у варианта; нет — сгенерируем (виден в панели)
+  case "$p" in
+    wdtt) [[ -n "$(turn_get wdtt_pass)" ]] || turn_set wdtt_pass "$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)" ;;
+    csqtt) [[ -n "$(turn_get csqtt_pass)" ]] || turn_set csqtt_pass "$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)" ;;
+  esac
+  exec=$(_turn_exec "$p" "$port" "$backend" "$mode")
+  write_unit "$(_turn_unit "$p")" <<EOF
+[Unit]
+Description=AWG Toolza — TURN-транспорт: $(_turn_label "$p")
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=$exec
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+turn_up() {  # вариант [порт]
+  local p="${1:-cac}" port="${2:-}" backend
+  _turn_is_variant "$p" || { err "Вариант: $(turn_variants)"; return 1; }
+  [[ -x "$(_turn_bin "$p")" ]] || turn_install "$p" || return 1
+  # srtp нужен обычный WireGuard (TURN-сервер игнорирует AmneziaWG-параметры):
+  # если wgturn0 ещё не поднят — поднимем сами (порт из state/умолчания)
+  if [[ "$p" == srtp ]] && command -v wg &>/dev/null && command -v wg-quick &>/dev/null && ! turn_wg_on; then
+    turn_wg_up &>/dev/null || info "Обычный WG не поднялся — srtp смотрит в awg0"
+  fi
+  case "$p" in
+    wdtt|csqtt) backend="-" ;;   # встроенный WireGuard: назначение (awg0) не нужно
+    *)
+      [[ -n "$(server_port)" ]] || { err "Сначала создай сервер"; return 1; }
+      backend=$(_turn_backend_port "$p")
+      if [[ -z "$backend" ]]; then err "Для VLESS не найден inbound Xray — сначала настрой Xray"; return 1; fi ;;
+  esac
+  port="${port:-$(turn_port "$p")}"
+  valid_port "$port" || { err "Порт: 1-65535"; return 1; }
+  _turn_write_unit "$p" "$port" || return 1
+  turn_set "${p}_port" "$port"; turn_set "$p" 1
+  ufw_active && { ufw allow "$port"/udp comment "$TURN_TAG" &>/dev/null || true; }
+  systemctl daemon-reload
+  if ! systemctl enable --now "$(_turn_unit "$p")" &>/dev/null; then
+    err "TURN ($p) не запустился:"
+    journalctl -u "$(_turn_unit "$p")" -n 15 --no-pager 2>/dev/null | sed 's/^/    /'
+    return 1
+  fi
+  ok "TURN ($p) включён: $(_turn_type_label "$p"), порт $port$([[ "$backend" != "-" ]] && echo " → 127.0.0.1:$backend" || echo " (встроенный WireGuard)"); для клиента $(turn_public_ip):$port"
+  log_info "TURN ($p) включён: $(_turn_type_label "$p"), порт $port"
+}
+
+turn_down() {  # вариант
+  local p="${1:-cac}" port
+  _turn_is_variant "$p" || { err "Вариант: $(turn_variants)"; return 1; }
+  port=$(turn_port "$p")
+  systemctl disable --now "$(_turn_unit "$p")" &>/dev/null || true
+  systemctl reset-failed "$(_turn_unit "$p")" &>/dev/null || true
+  turn_set "$p" 0
+  _turn_nat_cleanup "$p"
+  ufw_active && ufw delete allow "$port"/udp &>/dev/null || true
+  ok "TURN ($p) выключен"
+  log_info "TURN ($p) выключен"
+}
+
+# WDTT/csqtt при старте добавляют свои правила NAT/FORWARD — убираем по комментарию
+_turn_nat_cleanup() {  # вариант
+  local tag
+  case "$1" in wdtt) tag=WDTT_MANAGED ;; csqtt) tag=CSQTT_MANAGED ;; *) return 0 ;; esac
+  command -v iptables &>/dev/null || return 0
+  local t rule
+  for t in nat filter mangle; do
+    while read -r rule; do
+      [[ -n "$rule" ]] || continue
+      eval "iptables -t $t ${rule/-A /-D }" 2>/dev/null || break
+    done < <(iptables -t "$t" -S 2>/dev/null | grep -F -- "--comment $tag")
+  done
+}
+
+turn_restart() {  # вариант
+  local p="${1:-cac}"
+  turn_on "$p" || { err "TURN ($p) не включён"; return 1; }
+  _turn_write_unit "$p" "$(turn_port "$p")" || return 1
+  systemctl daemon-reload
+  systemctl restart "$(_turn_unit "$p")" &>/dev/null || true
+  systemctl is-active --quiet "$(_turn_unit "$p")" && ok "TURN ($p) перезапущен" || { err "не поднялся"; return 1; }
+}
+
+turn_remove() {
+  local p
+  # Чистим и удалённые варианты (cac, wrap/Moroka8, freeturn/FreeTurn, wingsv), и текущие.
+  for p in cac srtp wrap freeturn wdtt csqtt wingsv; do
+    systemctl disable --now "$(_turn_unit "$p")" &>/dev/null || true
+    systemctl reset-failed "$(_turn_unit "$p")" &>/dev/null || true
+    remove_unit "$(_turn_unit "$p")"
+  done
+  rm -f "$TURN_BIN_DIR"/server-srtp "$TURN_BIN_DIR"/server-wdtt "$TURN_BIN_DIR"/server-csqtt \
+        "$TURN_BIN_DIR"/server-cacggghp "$TURN_BIN_DIR"/server-cacggghp.* \
+        "$TURN_BIN_DIR"/server-moroka "$TURN_BIN_DIR"/server-freeturn "$TURN_BIN_DIR"/server-wingsv
+  rm -rf "$TURN_DIR"
+  ufw_delete_matching "$TURN_TAG" 2>/dev/null || true
+  ok "TURN-транспорт удалён"
+}
+
+turn_status() {
+  local p unit bin st
+  for p in $(turn_variants); do
+    unit=$(_turn_unit "$p"); bin=$(_turn_bin "$p")
+    if [[ ! -x "$bin" ]]; then st="не установлен"
+    elif turn_active "$p"; then st="● работает — $(turn_public_ip):$(turn_port "$p")"
+    elif turn_on "$p"; then st="▲ включён, служба не работает"
+    else st="○ выключен"; fi
+    printf '  %-9s %-34s %s\n' "$p" "$(_turn_type_label "$p")" "$st"
+  done
+}
+
+# Строка TURN для «Диагностики»: включённые варианты и их состояние
+_turn_diag_line() {
+  local v any=0 inst=0 out=""
+  for v in $(turn_variants); do
+    [[ -x "$(_turn_bin "$v")" ]] && inst=1
+    turn_on "$v" || continue
+    any=1
+    if turn_active "$v" && turn_listening "$v"; then out+="${G}● $v:$(turn_port "$v")${N}  "
+    elif turn_active "$v"; then out+="${Y}▲ $v: порт не слушается${N}  "
+    else out+="${R}▲ $v: служба не работает${N}  "; fi
+  done
+  if (( any )); then printf '%s' "$out"
+  elif (( inst )); then printf '%s' "${D}○ выключен (готов к включению)${N}"
+  else printf '%s' "${D}○ не установлен${N}"; fi
+}
+
+do_turn_menu() {
+  local c i v vars
+  vars=($(turn_variants))
+  while true; do
+    echo ""
+    hdr "TURN-транспорт"
+    echo -e "  ${D}Клиент идёт через публичный TURN-релей (VK и др.), оттуда — на сервер."
+    echo -e "  Внутри WireGuard; штатному AWG-клиенту нужен TURN-клиент (приложение).${N}"
+    echo ""
+    turn_status
+    echo ""
+    i=0
+    for v in "${vars[@]}"; do
+      i=$((i + 1))
+      if turn_on "$v"; then printf '  %s%2d)%s Выключить %s\n' "$C" "$i" "$N" "$(_turn_label "$v")"
+      else printf '  %s%2d)%s Включить %s\n' "$C" "$i" "$N" "$(_turn_label "$v")"; fi
+    done
+    echo -e "  ${C}$((i + 1)))${N} Переустановить бинарники всех вариантов"
+    echo -e "  ${R}$((i + 2)))${N} Удалить варианты и бинарники"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор [0-$((i + 2))]: ${N}" 0 $((i + 2)) 0
+    if ((c >= 1 && c <= i)); then
+      v="${vars[$((c - 1))]}"
+      if turn_on "$v"; then turn_down "$v" || true; else turn_up "$v" || true; fi
+    elif ((c == i + 1)); then
+      for v in "${vars[@]}"; do turn_install "$v" || true; done
+    elif ((c == i + 2)); then
+      read_confirm "${R}  Удалить TURN-транспорт полностью? (введи yes): ${N}" && turn_remove
+    elif ((c == 0)); then
+      return 0
+    fi
+    pause
+  done
+}
+
+# ── Обычный WireGuard для TURN (iOS-приложению нужен vanilla WG) ──
+turn_wg_installed() { command -v wg &>/dev/null && [[ -f "$TURN_WG_CONF" ]]; }
+turn_wg_on() { [[ "$(turn_get wg_on)" == 1 ]]; }
+turn_wg_if_up() { ip link show "$TURN_WG_IF" &>/dev/null; }
+turn_wg_port() { local p; p=$(turn_get wg_port); [[ "$p" =~ ^[0-9]{2,5}$ ]] && echo "$p" || echo "$TURN_WG_PORT"; }
+turn_wg_mtu() {  # живой MTU интерфейса, иначе умолчание wg-quick
+  local m; m=$(ip -o link show "$TURN_WG_IF" 2>/dev/null | sed -n 's/.* mtu \([0-9]\+\).*/\1/p' | head -1)
+  [[ "$m" =~ ^[0-9]+$ ]] && echo "$m" || echo 1420
+}
+_turn_wg_client_file() { echo "$TURN_WG_CLIENTS/$1"; }
+turn_wg_clients() { ls -1 "$TURN_WG_CLIENTS" 2>/dev/null; }
+turn_wg_client_addr() { sed -n 's/^ADDR=//p' "$(_turn_wg_client_file "${1:-}")" 2>/dev/null | head -1; }
+
+_turn_wg_server_keys() {
+  [[ -n "$(turn_get wg_priv)" && -n "$(turn_get wg_pub)" ]] && { turn_get wg_pub; return 0; }
+  local priv pub; priv=$(wg genkey); pub=$(printf '%s' "$priv" | wg pubkey)
+  turn_set wg_priv "$priv"; turn_set wg_pub "$pub"; echo "$pub"
+}
+
+_turn_wg_write_conf() {
+  local f pub addr dev net postup postdown
+  dev=$(uplink_iface 2>/dev/null || true)
+  net="${TURN_WG_ADDR%.*}.0/24"
+  # NAT + FORWARD через PostUp/PostDown (как у awg0): переживает перезагрузку,
+  # иначе после ребута wgturn0 поднимается wg-quick, но без NAT — у TURN-клиентов
+  # нет выхода в интернет (симптом: «цепляется, но трафик не идёт»).
+  if [[ -n "$dev" ]]; then
+    postup="iptables -t nat -C POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net -o $dev -j MASQUERADE"
+    postdown="iptables -t nat -D POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || true"
+  else
+    postup="iptables -t nat -C POSTROUTING -s $net ! -o $TURN_WG_IF -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net ! -o $TURN_WG_IF -j MASQUERADE"
+    postdown="iptables -t nat -D POSTROUTING -s $net ! -o $TURN_WG_IF -j MASQUERADE 2>/dev/null || true"
+  fi
+  postup="echo 1 > /proc/sys/net/ipv4/ip_forward; $postup; iptables -C FORWARD -i $TURN_WG_IF -j ACCEPT 2>/dev/null || iptables -I FORWARD -i $TURN_WG_IF -j ACCEPT; iptables -C FORWARD -o $TURN_WG_IF -j ACCEPT 2>/dev/null || iptables -I FORWARD -o $TURN_WG_IF -j ACCEPT"
+  postdown="$postdown; iptables -D FORWARD -i $TURN_WG_IF -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -o $TURN_WG_IF -j ACCEPT 2>/dev/null || true"
+  mkdir -p "$TURN_WG_DIR" "$TURN_WG_CLIENTS" && chmod 700 "$TURN_WG_DIR" "$TURN_WG_CLIENTS" 2>/dev/null
+  {
+    echo "[Interface]"
+    echo "Address = $TURN_WG_ADDR"
+    echo "ListenPort = $(turn_wg_port)"
+    echo "PrivateKey = $(turn_get wg_priv)"
+    echo "PostUp = $postup"
+    echo "PostDown = $postdown"
+    for f in "$TURN_WG_CLIENTS"/*; do
+      [[ -f "$f" ]] || continue
+      pub=$(sed -n 's/^PUB=//p' "$f" | head -1); addr=$(sed -n 's/^ADDR=//p' "$f" | head -1)
+      [[ -n "$pub" && -n "$addr" ]] || continue
+      [[ "$(sed -n 's/^BLOCKED=//p' "$f" | head -1)" == 1 ]] && addr="127.0.0.2"
+      printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\n' "$pub" "$addr"
+    done
+  } | write_file "$TURN_WG_CONF" 600
+}
+
+turn_wg_apply_peers() {
+  turn_wg_if_up || return 0
+  wg syncconf "$TURN_WG_IF" <(wg-quick strip "$TURN_WG_IF") 2>/dev/null \
+    || systemctl restart "$TURN_WG_UNIT" &>/dev/null || true
+}
+
+_turn_wg_nat() {  # up|down
+  local dev t
+  if [[ "$1" == up ]]; then
+    dev=$(uplink_iface 2>/dev/null) || dev=""
+    ip_forward_enable
+    [[ -n "$dev" ]] && ipt_add -t nat POSTROUTING -s "$TURN_WG_ADDR" -o "$dev" -j MASQUERADE -m comment --comment "$TURN_WG_TAG"
+    ipt_ins FORWARD -i "$TURN_WG_IF" -j ACCEPT -m comment --comment "$TURN_WG_TAG"
+    ipt_ins FORWARD -o "$TURN_WG_IF" -j ACCEPT -m comment --comment "$TURN_WG_TAG"
+  else
+    for t in nat filter; do ipt_del_tagged "$t" "$TURN_WG_TAG"; done
+  fi
+  return 0
+}
+
+turn_wg_up() {  # [порт]
+  local port
+  need_cmds wg:wireguard-tools wg-quick:wireguard-tools || return 1
+  port="${1:-$(turn_wg_port)}"; valid_port "$port" || { err "Порт: 1-65535"; return 1; }
+  turn_set wg_port "$port"
+  _turn_wg_server_keys >/dev/null
+  _turn_wg_write_conf
+  systemctl enable "$TURN_WG_UNIT" &>/dev/null || true
+  if ! systemctl restart "$TURN_WG_UNIT" &>/dev/null; then
+    err "Обычный WG не поднялся: journalctl -u $TURN_WG_UNIT -n 20"; return 1
+  fi
+  turn_set wg_on 1
+  turnwg_install &>/dev/null || true
+  # wgturn0 — общий путь для TURN-вариантов с -connect; awg0 остаётся прямым клиентам.
+  # NAT/FORWARD ставит PostUp самого wgturn0.conf (переживает перезагрузку).
+  local v; for v in cac srtp; do turn_set_backend "$v" "$port" &>/dev/null || true; done
+  ok "Обычный WG для TURN: $TURN_WG_IF, UDP $port; ключ клиента выдаётся ссылкой в панели"
+}
+
+turn_wg_down() {
+  systemctl disable --now "$TURN_WG_UNIT" &>/dev/null || true
+  _turn_wg_nat down
+  turn_set wg_on 0
+  # TURN возвращается на awg0 (прямой сервер)
+  local v; for v in cac srtp; do turn_set_backend "$v" auto 2>/dev/null || true; done
+  ok "Обычный WG для TURN выключен — TURN снова смотрит на awg0"
+}
+
+# Строки клиентов TURN: имя, адрес, pub, handshake(unixtime), rx, tx
+# Выход клиента через exit-ноды: off | shared | имя ноды — как у awg0 (из файла пиров)
+_twg_exit_choice() {  # имя
+  local addr line node
+  addr=$(turn_wg_client_addr "$1")
+  [[ -n "$addr" && -f "$EXITS_PEERS" ]] || { echo off; return; }
+  line=$(awk -F'|' -v ip="$addr" '$1 == ip {print; exit}' "$EXITS_PEERS")
+  [[ -n "$line" ]] || { echo off; return; }
+  node="${line#*|}"
+  if [[ "$node" == "$line" || -z "$node" ]]; then echo shared; else echo "$node"; fi
+}
+
+# Хост эндпоинта TURN-клиента: адрес его точки входа (host) или публичный IP сервера.
+# Точки входа — общий список (py entry из awg0.conf); метка ENTRY — в файле клиента.
+_twg_entry_host() {  # имя
+  local e a
+  e=$(_twg_get "$1" ENTRY)
+  [[ -n "$e" ]] || { turn_public_ip; return; }
+  a=$(py entry "$SERVER_CONF" get "$e" 2>/dev/null)
+  if [[ "$a" == *:* ]]; then echo "${a%%:*}"
+  elif [[ -n "$a" ]]; then echo "$a"
+  else turn_public_ip; fi
+}
+
+turn_wg_client_rows() {
+  local dump f name pub addr hsrx
+  dump=$(wg show "$TURN_WG_IF" dump 2>/dev/null)
+  for f in "$TURN_WG_CLIENTS"/*; do
+    [[ -f "$f" ]] || continue
+    name=${f##*/}
+    pub=$(sed -n 's/^PUB=//p' "$f" | head -1)
+    addr=$(sed -n 's/^ADDR=//p' "$f" | head -1)
+    hsrx=$(awk -F'\t' -v k="$pub" '$1 == k {print $5"\t"$6"\t"$7; exit}' <<< "$dump")
+    [[ -n "$hsrx" ]] || hsrx=$'\t\t'
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$addr" "$pub" "$hsrx" \
+      "$(_twg_used_ro "$name")" "$(_twg_eff "$name" LIMIT)" "$(_twg_eff "$name" EXPIRES)" \
+      "$(_twg_eff "$name" SPEED)" "$(_twg_eff "$name" LIMIT_SLOW)" "$(_twg_get "$name" BLOCKED)" "$(_twg_get "$name" PEER)" \
+      "$(_twg_get "$name" LINK_PROFILE)" "$(_twg_get "$name" LINK_VK)" "$(_twg_get "$name" LINK)" "$(_twg_get "$name" LINK_AUTO)" \
+      "$(_twg_get "$name" WDTT_PASS)" "$(_twg_get "$name" CSQTT_PASS)" "$(_twg_exit_choice "$name")" "$(_twg_get "$name" ENTRY)"
+  done
+}
+
+turn_wg_client_add() {  # имя
+  local name="${1:-}" f priv pub addr n
+  [[ "$name" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || { err "Имя: латиница, цифры, _ и -"; return 1; }
+  command -v wg &>/dev/null || { err "Нужен wireguard-tools (wg)"; return 1; }
+  f=$(_turn_wg_client_file "$name"); [[ -f "$f" ]] && { err "TURN-клиент $name уже есть"; return 1; }
+  n=$(ls -1 "$TURN_WG_CLIENTS" 2>/dev/null | grep -c . || true); (( n < 200 )) || { err "Слишком много TURN-клиентов"; return 1; }
+  priv=$(wg genkey); pub=$(printf '%s' "$priv" | wg pubkey); addr="10.97.0.$((n + 2))"
+  mkdir -p "$TURN_WG_CLIENTS" && chmod 700 "$TURN_WG_DIR" "$TURN_WG_CLIENTS" 2>/dev/null
+  printf 'PRIV=%s\nPUB=%s\nADDR=%s\n' "$priv" "$pub" "$addr" | write_file "$f" 600
+  _turn_wg_write_conf; turn_wg_apply_peers
+  ok "TURN-клиент $name: $addr"
+}
+
+turn_wg_client_del() {  # имя
+  local name="${1:-}" f
+  f=$(_turn_wg_client_file "$name"); [[ -f "$f" ]] || { err "TURN-клиента $name нет"; return 1; }
+  rm -f "$f"; _turn_wg_write_conf; turn_wg_apply_peers; ok "TURN-клиент $name удалён"
+}
+
+turn_wg_conf() {  # имя → WireGuard-конфиг клиента (для ручного ввода в приложении)
+  local c="${1:-}" f priv addr peer ep
+  f=$(_turn_wg_client_file "$c"); [[ -f "$f" ]] || { err "TURN-клиента ${c:-?} нет"; return 1; }
+  priv=$(sed -n 's/^PRIV=//p' "$f" | head -1)
+  addr=$(sed -n 's/^ADDR=//p' "$f" | head -1)
+  peer=$(turn_get wg_pub)
+  ep="$(_twg_entry_host "$c"):$(turn_wg_port)"
+  printf '# WireGuard-клиент %s (обычный WG для TURN)\n' "$c"
+  printf '# Endpoint ниже — прямое подключение к wgturn0. В TURN-приложении (iOS/Android)\n'
+  printf '# этот конфиг кладётся как есть, а транспорт заворачивается через TURN-профиль.\n'
+  printf '#\n# TURN-профиль SRTP этого сервера:\n'
+  turn_on srtp && printf '#   %-6s %s/udp  %s\n' srtp "$(turn_port srtp)" "$(_turn_type_label srtp)"
+  printf '# Хост — адрес сервера (или точка входа этого клиента), порт — из строки профиля.\n\n'
+  printf '[Interface]\nPrivateKey = %s\nAddress = %s/24\nMTU = 1280\nDNS = 1.1.1.1\n\n' "$priv" "$addr"
+  printf '[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n' "$peer" "$ep"
+}
+
+# Переименование — только имя файла: пир в wgturn0.conf привязан к ключу (PUB),
+# ключи и адрес сохраняются, соединение у клиента не рвётся
+turn_wg_client_rename() {  # старое новое
+  local old="${1:-}" new="${2:-}" fo fn
+  [[ "$new" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || { err "Имя: латиница, цифры, _ и -"; return 1; }
+  [[ "$old" == "$new" ]] && { ok "TURN-клиент: $old (без изменений)"; return 0; }
+  fo=$(_turn_wg_client_file "$old"); [[ -f "$fo" ]] || { err "TURN-клиента $old нет"; return 1; }
+  fn=$(_turn_wg_client_file "$new"); [[ -e "$fn" ]] && { err "TURN-клиент $new уже есть"; return 1; }
+  mv "$fo" "$fn" && ok "TURN-клиент: $old → $new"
+}
+
+# Общий конструктор ссылки iOS из готовых полей (env → base64 JSON).
+# Поддерживает режимы iOS: SRTP, SRTP-WRAP-A (WDTT), csqtt.
+_turn_link_emit() {
+  python3 - <<'PY'
+import base64, json, os
+e = os.environ
+b = lambda k: e.get(k) == "1"
+s = {
+    "dnsServers": e.get("TURN_L_DNS", "1.1.1.1"),
+    "numConnections": int(e.get("TURN_L_N", "30") or 30),
+    "peerAddress": e["TURN_L_ADDRP"],
+    "vkLink": e["TURN_L_VK"],
+    "useDTLS": True,
+    "useUDP": False,
+    "useSrtp": b("TURN_L_SRTP"),
+    "useWrap": b("TURN_L_WRAP"),
+    "useWrapA": b("TURN_L_WRAPA"),
+    "useWrapS": b("TURN_L_WRAPS"),
+    "useCsqtt": b("TURN_L_CSQTT"),
+    "wrapKeyHex": e.get("TURN_L_KEY", ""),
+    "presharedKey": e.get("TURN_L_PSK", ""),
+}
+name = e.get("TURN_L_NAME", "")
+if name:
+    s["serverName"] = name
+# WRAP-A (WDTT) и csqtt выдают WG-настройки сами — ключи WG в ссылку не кладём
+if not (s["useWrapA"] or s["useCsqtt"]):
+    s["privateKey"] = e["TURN_L_PRIV"]
+    s["peerPublicKey"] = e["TURN_L_PEER"]
+    s["tunnelAddress"] = e["TURN_L_ADDR"]
+if s["useWrapA"]:
+    s["wrapAPassword"] = e.get("TURN_L_WRAPAPASS", "")
+if s["useWrapS"]:
+    s["obfProfile"] = e.get("TURN_L_OBFPROF", "rtpopus") or "rtpopus"
+    if e.get("TURN_L_CLIENTID"):
+        s["clientID"] = e["TURN_L_CLIENTID"]
+if s["useCsqtt"]:
+    s["csqttPassword"] = e.get("TURN_L_CSQTTPASS", "")
+raw = json.dumps({"version": 1, "type": "connection", "settings": s},
+                 separators=(",", ":"), sort_keys=True).encode()
+print("vkturnproxy://import?data=" + base64.urlsafe_b64encode(raw).decode().rstrip("="))
+PY
+}
+
+# Построить ссылку под вариант из явных WG-ключей клиента. Для wdtt/csqtt берём
+# ПАРОЛЬ КЛИЕНТА из его файла (WDTT_PASS/CSQTT_PASS), иначе — пароль варианта.
+turn_link_for() {  # вариант priv addr peer psk dns vk [clientid] [имя клиента]
+  local p="$1" priv="$2" addr="$3" peer="$4" psk="$5" dns="$6" vk="$7" cid="${8:-}" cname="${9:-}"
+  local srtp=0 wrapa=0 csqtt=0 wp="" cp=""
+  case "$p" in
+    cac) : ;;
+    srtp) srtp=1 ;;
+    wdtt) wrapa=1; wp=$(turn_get wdtt_pass) ;;
+    csqtt) csqtt=1; cp=$(turn_get csqtt_pass) ;;
+  esac
+  TURN_L_PRIV="$priv" TURN_L_ADDR="$addr" TURN_L_PEER="$peer" TURN_L_PSK="$psk" \
+  TURN_L_ADDRP="$(_twg_entry_host "$cname"):$(turn_port "$p")" TURN_L_VK="$vk" TURN_L_DNS="${dns:-1.1.1.1}" \
+  TURN_L_NAME="$(_turn_label "$p")" TURN_L_SRTP="$srtp" TURN_L_WRAP=0 TURN_L_WRAPA="$wrapa" \
+  TURN_L_WRAPS=0 TURN_L_CSQTT="$csqtt" TURN_L_KEY="" TURN_L_WRAPAPASS="$wp" \
+  TURN_L_CSQTTPASS="$cp" TURN_L_OBFPROF="" TURN_L_CLIENTID="$cid" _turn_link_emit
+}
+
+turn_wg_link() {  # srtp клиент vk
+  local p="$1" c="$2" vk="$3" f priv addr peer link
+  [[ "$p" == srtp ]] || { err "Из TURN-клиента — только srtp (SRTP): он и есть клиент обычного WG. Для wdtt/csqtt заведи пользователя в разделе TURN → Пользователи"; return 1; }
+  f=$(_turn_wg_client_file "${c:-}"); [[ -f "$f" ]] || { err "TURN-клиента ${c:-?} нет"; return 1; }
+  [[ -n "$vk" ]] || { err "Нужна ссылка на звонок VK"; return 1; }
+  [[ "$vk" == *"://"* && "$vk" != vkturnproxy://* ]] || { err "Похоже, это не ссылка на звонок VK"; return 1; }
+  priv=$(sed -n 's/^PRIV=//p' "$f" | head -1); addr=$(sed -n 's/^ADDR=//p' "$f" | head -1)
+  peer=$(turn_get wg_pub)
+  link=$(turn_link_for "$p" "$priv" "$addr/24" "$peer" "" "1.1.1.1" "$vk" "" "$c")
+  # Сохраняем последнюю ссылку и её входные данные, чтобы не вводить VK заново
+  _twg_set "$c" LINK_PROFILE "$p"
+  _twg_set "$c" LINK_VK "$vk"
+  _twg_set "$c" LINK "$link"
+  _twg_set "$c" LINK_AUTO 1
+  printf '%s\n' "$link"
+}
+
+# Ссылка-конфиг iOS для пользователя wdtt/csqtt (без WG-ключей: настройки WG
+# выдаёт сам TURN-сервер; в ссылке — пароль, адрес сервера и VK-ссылка).
+turn_link_user() {  # wdtt|csqtt ПАРОЛЬ VK [хост]
+  local p="$1" pass="$2" vk="$3" host="${4:-}" wrapa=0 csqtt=0 wp="" cp=""
+  case "$p" in
+    wdtt) wrapa=1; wp="$pass" ;;
+    csqtt) csqtt=1; cp="$pass" ;;
+    *) err "Ссылка по паролю — только wdtt|csqtt"; return 1 ;;
+  esac
+  [[ -n "$pass" ]] || { err "Нужен пароль пользователя"; return 1; }
+  [[ -n "$vk" ]] || { err "Нужна ссылка на звонок VK"; return 1; }
+  [[ "$vk" == *"://"* && "$vk" != vkturnproxy://* ]] || { err "Похоже, это не ссылка на звонок VK"; return 1; }
+  [[ -n "$host" ]] || host=$(turn_public_ip)
+  TURN_L_PRIV="" TURN_L_ADDR="" TURN_L_PEER="" TURN_L_PSK="" \
+  TURN_L_ADDRP="$host:$(turn_port "$p")" TURN_L_VK="$vk" TURN_L_DNS="1.1.1.1" \
+  TURN_L_NAME="$(_turn_label "$p")" TURN_L_SRTP=0 TURN_L_WRAP=0 TURN_L_WRAPA="$wrapa" \
+  TURN_L_WRAPS=0 TURN_L_CSQTT="$csqtt" TURN_L_KEY="" TURN_L_WRAPAPASS="$wp" \
+  TURN_L_CSQTTPASS="$cp" TURN_L_OBFPROF="" TURN_L_CLIENTID="" _turn_link_emit
+}
+
+turn_wg_link_clear() {  # имя — забыть сохранённую ссылку-конфиг
+  local c="${1:-}" f
+  f=$(_turn_wg_client_file "$c"); [[ -f "$f" ]] || { err "TURN-клиента ${c:-?} нет"; return 1; }
+  _twg_set "$c" LINK -; _twg_set "$c" LINK_VK -; _twg_set "$c" LINK_PROFILE -; _twg_set "$c" LINK_AUTO -
+  ok "Ссылка-конфиг TURN-клиента $c очищена"
+}
+
+turn_wg_link_auto() {  # имя 0|1 — авто-обновление ссылки при смене настроек
+  local c="${1:-}" f
+  f=$(_turn_wg_client_file "$c"); [[ -f "$f" ]] || { err "TURN-клиента ${c:-?} нет"; return 1; }
+  [[ "$2" == 0 || "$2" == 1 ]] || { err "Значение: 0 или 1"; return 1; }
+  _twg_set "$c" LINK_AUTO "$2"
+  ok "Авто-обновление ссылки: $([[ "$2" == 1 ]] && echo "вкл" || echo "выкл")"
+}
+
+# Проверка входа TURN-клиента: на сервере-входе должен быть проброс
+# UDP <порт профиля клиента> → этот сервер. Порт берём из профиля ссылки клиента.
+turn_wg_entry_check() {  # имя
+  local f e p port
+  f=$(_turn_wg_client_file "${1:-}"); [[ -f "$f" ]] || { err "TURN-клиента ${1:-?} нет"; return 1; }
+  e=$(_twg_get "$1" ENTRY); [[ -n "$e" ]] || { err "У клиента $1 вход не задан (напрямую)"; return 1; }
+  p=$(_twg_get "$1" LINK_PROFILE); [[ "$p" == srtp || "$p" == wdtt || "$p" == csqtt ]] || p=srtp
+  port=$(turn_port "$p")
+  entry_check_port "$e" "$port"
+}
+
+# Пересобрать ссылку-конфиг клиента из сохранённой VK-ссылки (автоонли — только
+# если у клиента включено авто-обновление). Нет VK — пропускаем.
+turn_wg_relink_client() {  # имя [autoonly]
+  local c="${1:-}" f vk prof
+  f=$(_turn_wg_client_file "$c"); [[ -f "$f" ]] || return 1
+  vk=$(_twg_get "$c" LINK_VK)
+  [[ -n "$vk" && "$vk" == *"://"* && "$vk" != vkturnproxy://* ]] || return 1
+  [[ "${2:-}" == autoonly ]] && [[ "$(_twg_get "$c" LINK_AUTO)" != 1 ]] && return 1
+  prof=$(_twg_get "$c" LINK_PROFILE); _turn_is_variant "$prof" || prof=srtp
+  turn_wg_link "$prof" "$c" "$vk" >/dev/null 2>&1
+}
+
+# Авто-обновление: пересобрать ссылки всех клиентов с включённым LINK_AUTO
+turn_wg_relink_auto() {
+  local f name
+  for f in "$TURN_WG_CLIENTS"/*; do
+    [[ -f "$f" ]] || continue; name=${f##*/}
+    turn_wg_relink_client "$name" autoonly || true
+  done
+}
+
+turn_wg_status() {
+  local st cl
+  cl=$(turn_wg_clients | grep -c . || true)
+  if ! turn_wg_installed; then st="не настроен"
+  elif turn_wg_if_up; then st="● работает — UDP $(turn_wg_port), клиентов $cl"
+  elif turn_wg_on; then st="▲ включён, интерфейс не поднят"
+  else st="○ выключен — клиентов $cl"; fi
+  printf '  %s\n' "$st"
+}
+
+# Разовая миграция к модели «клиент — только srtp» (идемпотентно): снимаем с
+# TURN-клиентов пароли wdtt/csqtt (WDTT_PASS/CSQTT_PASS) и их ссылки-конфиги
+# wdtt/csqtt. Пользователи в БД wdtt/csqtt остаются и управляются отдельно.
+turn_migrate() {
+  local marker="$TURN_DIR/.model-split" f name lp
+  [[ -f "$marker" ]] && return 0
+  if [[ -d "$TURN_WG_CLIENTS" ]]; then
+    for f in "$TURN_WG_CLIENTS"/*; do
+      [[ -f "$f" ]] || continue
+      name=${f##*/}
+      grep -qE '^(WDTT_PASS|CSQTT_PASS)=' "$f" && { _twg_set "$name" WDTT_PASS -; _twg_set "$name" CSQTT_PASS -; }
+      lp=$(_twg_get "$name" LINK_PROFILE)
+      if [[ "$lp" == wdtt || "$lp" == csqtt ]]; then
+        _twg_set "$name" LINK -; _twg_set "$name" LINK_VK -; _twg_set "$name" LINK_PROFILE -; _twg_set "$name" LINK_AUTO -
+      fi
+    done
+  fi
+  mkdir -p "$TURN_DIR" 2>/dev/null; touch "$marker" 2>/dev/null || true
+  return 0
+}
+
+# ── Клиенты обычного WG: срок, лимит трафика, лимит скорости ──
+# Мета — в файле клиента (KEY=VALUE): EXPIRES, LIMIT (байт), LIMIT_SLOW (Мбит/с),
+# SPEED (Мбит/с), MONTH, BASE (счётчики на начало месяца), BLOCKED, PEER (пара к awg0).
+_twg_get() { sed -n "s/^$2=//p" "$(_turn_wg_client_file "$1")" 2>/dev/null | tail -1; }
+_twg_set() {  # имя КЛЮЧ ЗНАЧЕНИЕ|-
+  local f; f=$(_turn_wg_client_file "$1"); [[ -f "$f" ]] || return 1
+  if [[ "$3" == - ]]; then
+    { grep -v "^$2=" "$f" || true; } | write_file "$f" 600
+  else
+    { grep -v "^$2=" "$f" || true; printf '%s=%s\n' "$2" "$3"; } | write_file "$f" 600
+  fi
+}
+_twg_counters() {  # имя → «rx tx»
+  local pub line
+  pub=$(_twg_get "$1" PUB)
+  line=$(wg show "$TURN_WG_IF" dump 2>/dev/null | awk -F'\t' -v k="$pub" '$1 == k {print $6, $7; exit}')
+  echo "${line:-0 0}"
+}
+_twg_used_ro() {  # без записи месяца (для чтения статуса)
+  local rx tx used base month m
+  read -r rx tx <<< "$(_twg_counters "$1")"
+  used=$(( ${rx:-0} + ${tx:-0} ))
+  month=$(date +%Y-%m); m=$(_twg_get "$1" MONTH)
+  [[ "$m" == "$month" ]] || { echo 0; return 0; }
+  base=$(_twg_get "$1" BASE); [[ "$base" =~ ^[0-9]+$ ]] || base=$used
+  echo $(( used - base ))
+}
+turnwg_used() {  # имя → байт за текущий месяц
+  local rx tx used base month m
+  read -r rx tx <<< "$(_twg_counters "$1")"
+  used=$(( ${rx:-0} + ${tx:-0} ))
+  month=$(date +%Y-%m); m=$(_twg_get "$1" MONTH)
+  if [[ "$m" != "$month" ]]; then
+    _twg_set "$1" MONTH "$month"; _twg_set "$1" BASE "$used"; echo 0; return 0
+  fi
+  base=$(_twg_get "$1" BASE); [[ "$base" =~ ^[0-9]+$ ]] || base=$used
+  echo $(( used - base ))
+}
+turnwg_block() {  # имя
+  [[ "$(_twg_get "$1" BLOCKED)" == 1 ]] && return 0
+  _twg_set "$1" BLOCKED 1
+  _turn_wg_write_conf; turn_wg_apply_peers
+}
+turnwg_unblock() {  # имя
+  [[ "$(_twg_get "$1" BLOCKED)" == 1 ]] || return 0
+  _twg_set "$1" BLOCKED -
+  _turn_wg_write_conf; turn_wg_apply_peers
+}
+turnwg_set() {  # имя ключ значение (expires|limit|slow|speed|peer|entry)
+  local n="$1" k="$2" v="$3"
+  case "$k" in
+    expires) [[ "$v" =~ ^[0-9]+$ ]] || { err "Срок: unix-время"; return 1; }; _twg_set "$n" EXPIRES "$v" ;;
+    limit)   [[ "$v" =~ ^[0-9]+$ ]] || { err "Лимит: байты"; return 1; }; _twg_set "$n" LIMIT "$v" ;;
+    slow)    [[ "$v" =~ ^[0-9]+$ ]] || { err "Замедление: Мбит/с"; return 1; }; _twg_set "$n" LIMIT_SLOW "$v" ;;
+    speed)   [[ "$v" =~ ^[0-9]+$ ]] || { err "Скорость: Мбит/с"; return 1; }; _twg_set "$n" SPEED "$v" ;;
+    peer)    _twg_set "$n" PEER "$v" ;;
+    entry)   if [[ "$v" == direct || "$v" == - || -z "$v" ]]; then _twg_set "$n" ENTRY -
+             else _twg_set "$n" ENTRY "$v"; fi; turn_wg_relink_auto >/dev/null 2>&1 || true ;;
+    expires-clear) _twg_set "$n" EXPIRES -; turnwg_unblock "$n" ;;
+    limit-clear) _twg_set "$n" LIMIT -; _twg_set "$n" BASE "$(turnwg_used "$n")"; turnwg_unblock "$n" ;;
+    speed-clear) _twg_set "$n" SPEED -; _twg_set "$n" LIMIT_SLOW - ;;
+    *) err "Поле: expires|limit|slow|speed|peer|entry и *-clear"; return 1 ;;
+  esac
+  turnwg_run
+  ok "TURN-клиент $n: $k обновлён"
+}
+
+# ── tc на wgturn0 (скачивание HTB по адресу, отдача — police на входе) ──
+TWG_H="b2"
+TWG_IFB="${TURN_WG_IF}-ifb"
+turnwg_speed_clear() {
+  [[ -f "$TURN_WG_DIR/speed.own" ]] || return 0
+  tc qdisc del dev "$TURN_WG_IF" root 2>/dev/null
+  tc qdisc del dev "$TURN_WG_IF" ingress 2>/dev/null
+  ip link show "$TWG_IFB" &>/dev/null && ip link del "$TWG_IFB" 2>/dev/null
+  rm -f "$TURN_WG_DIR/speed.own"
+}
+
+_twg_batch() {  # план режим лист
+  local plan="$1" mode="$2" leaf="$3" ip r id=1 h devs=("$TURN_WG_IF")
+  [[ "$mode" == ifb ]] && devs+=("$TWG_IFB")
+  echo "qdisc add dev $TURN_WG_IF root handle $TWG_H: htb default 1"
+  echo "class add dev $TURN_WG_IF parent $TWG_H: classid $TWG_H:1 htb rate 10gbit quantum 60000"
+  echo "qdisc add dev $TURN_WG_IF parent $TWG_H:1 $leaf"
+  [[ "$mode" == down ]] || echo "qdisc add dev $TURN_WG_IF handle ffff: ingress"
+  if [[ "$mode" == ifb ]]; then
+    echo "qdisc add dev $TWG_IFB root handle $TWG_H: htb default 1"
+    echo "class add dev $TWG_IFB parent $TWG_H: classid $TWG_H:1 htb rate 10gbit quantum 60000"
+    echo "qdisc add dev $TWG_IFB parent $TWG_H:1 $leaf"
+  fi
+  while IFS=$'\t' read -r ip r; do
+    [[ -n "$ip" && "$r" =~ ^[0-9]+$ ]] || continue
+    id=$((id + 1)); h=$(printf '%x' "$id")
+    for d in "${devs[@]}"; do
+      echo "class add dev $d parent $TWG_H: classid $TWG_H:$h htb rate ${r}mbit ceil ${r}mbit burst 16k cburst 16k quantum 1514"
+      echo "qdisc add dev $d parent $TWG_H:$h $leaf"
+    done
+    echo "filter add dev $TURN_WG_IF parent $TWG_H: protocol ip prio 1 u32 match ip dst $ip flowid $TWG_H:$h"
+    if [[ "$mode" == ifb ]]; then
+      echo "filter add dev $TWG_IFB parent $TWG_H: protocol ip prio 1 u32 match ip src $ip flowid $TWG_H:$h"
+      echo "filter add dev $TURN_WG_IF parent ffff: protocol ip prio 1 u32 match ip src $ip action mirred egress redirect dev $TWG_IFB"
+    elif [[ "$mode" == police ]]; then
+      echo "filter add dev $TURN_WG_IF parent ffff: protocol ip prio 1 u32 match ip src $ip police rate ${r}mbit burst 16k drop flowid :1"
+    fi
+  done <<< "$plan"
+}
+
+turnwg_speed_apply() {  # план «адрес<TAB>Мбит/с»
+  local plan="$1" bat leaf mode modes=(down)
+  if [[ -z "$(printf '%s' "$plan" | tr -d '[:space:]')" ]]; then turnwg_speed_clear; return 0; fi
+  command -v tc &>/dev/null || return 0
+  turnwg_speed_clear
+  [[ -d /sys/module/ifb ]] || modprobe ifb numifbs=0 2>/dev/null || true
+  if { ip link show "$TWG_IFB" &>/dev/null || ip link add "$TWG_IFB" type ifb 2>/dev/null; } \
+     && ip link set "$TWG_IFB" up 2>/dev/null; then modes=(ifb police down); fi
+  for mode in "${modes[@]}"; do
+    for leaf in "fq_codel" "pfifo limit 1000"; do
+      bat=$(mktemp) || return 1
+      _twg_batch "$plan" "$mode" "$leaf" > "$bat"
+      if tc -batch "$bat" 2>/dev/null; then : > "$TURN_WG_DIR/speed.own"; rm -f "$bat"; return 0; fi
+      rm -f "$bat"; turnwg_speed_clear
+      [[ "$mode" == ifb ]] && { ip link show "$TWG_IFB" &>/dev/null || ip link add "$TWG_IFB" type ifb 2>/dev/null; ip link set "$TWG_IFB" up 2>/dev/null; }
+    done
+  done
+  turnwg_speed_clear
+  return 0
+}
+
+# Точка входа таймера: срок/лимиты/скорость клиентов обычного WG
+turnwg_run() {
+  local f name plan="" exp limit slow sp used um now peer p_exp p_lim p_slow p_sp p_blk
+  [[ "$(turn_get wg_on)" == 1 ]] || { turnwg_speed_clear; return 0; }
+  ip link show "$TURN_WG_IF" &>/dev/null || return 0
+  now=$(date +%s)
+  for f in "$TURN_WG_CLIENTS"/*; do
+    [[ -f "$f" ]] || continue
+    name=${f##*/}
+    used=$(turnwg_used "$name")
+    exp=$(_twg_get "$name" EXPIRES); limit=$(_twg_get "$name" LIMIT)
+    slow=$(_twg_get "$name" LIMIT_SLOW); sp=$(_twg_get "$name" SPEED)
+    # Пара к клиенту awg0: срок/лимиты берём у него (для совместной настройки)
+    peer=$(_twg_get "$name" PEER)
+    if [[ -n "$peer" && -f "$SERVER_CONF" ]]; then
+      p_exp=$(_twg_peer_meta "$peer" expires)
+      p_lim=$(_twg_peer_meta "$peer" limit); p_lim="${p_lim%%/*}"
+      p_slow=$(_twg_peer_meta "$peer" limit_slow)
+      p_sp=$(_twg_peer_meta "$peer" speed)
+      p_blk=$(_twg_peer_meta "$peer" blocked_by)
+      [[ -n "$p_exp" ]] && exp=$p_exp
+      [[ -n "$p_lim" ]] && limit=$p_lim
+      [[ -n "$p_slow" ]] && slow=$p_slow
+      [[ -n "$p_sp" ]] && sp=$p_sp
+      [[ -n "$p_blk" ]] && { turnwg_block "$name"; continue; }
+    fi
+    um=$used
+    if [[ "$exp" =~ ^[0-9]+$ ]] && (( now > exp )); then turnwg_block "$name"; continue; fi
+    if [[ "$limit" =~ ^[0-9]+$ ]] && (( um >= limit )); then
+      if [[ "$slow" =~ ^[0-9]+$ ]]; then plan+="$(_turn_wg_get_addr "$name")"$'\t'"$slow"$'\n'; turnwg_unblock "$name"; continue
+      else turnwg_block "$name"; continue; fi
+    fi
+    turnwg_unblock "$name"
+    if [[ "$sp" =~ ^[0-9]+$ ]]; then plan+="$(_turn_wg_get_addr "$name")"$'\t'"$sp"$'\n'; fi
+  done
+  turnwg_speed_apply "$plan"
+}
+_turn_wg_get_addr() { _twg_get "$1" ADDR; }
+
+# Метка клиента awg0 по имени из awg0.conf (для пары): # key=value в блоке [Peer]
+_twg_peer_meta() {  # имя ключ
+  [[ -f "$SERVER_CONF" ]] || return 0
+  awk -v n="$1" -v k="$2" '
+    /^\[Peer\]/ { pn=""; next }
+    /^#/ {
+      s=$0; sub(/^#[ \t]*/, "", s); sub(/[ \t]*$/, "", s)
+      if (index(s, "=") == 0) { pn=s; next }
+      split(s, a, "=")
+      if (pn == n && a[1] == k) { sub(/^[^=]*=/, "", s); print s; exit }
+    }' "$SERVER_CONF"
+}
+
+# Эффективное значение: у пары берём из клиента awg0, иначе — локальное
+_twg_eff() {  # имя ключ (верхний регистр локальной меты → ключ awg0)
+  local v peer pv pkey
+  v=$(_twg_get "$1" "$2")
+  peer=$(_twg_get "$1" PEER)
+  case "$2" in
+    LIMIT) pkey=limit ;; EXPIRES) pkey=expires ;; SPEED) pkey=speed ;; LIMIT_SLOW) pkey=limit_slow ;; *) pkey="${2,,}" ;;
+  esac
+  if [[ -n "$peer" ]]; then pv=$(_twg_peer_meta "$peer" "$pkey"); [[ -n "$pv" ]] && { echo "${pv%%/*}"; return; }; fi
+  echo "$v"
+}
+
+turnwg_install() {
+  emit_script "$TURN_WG_SCRIPT" 'turnwg_run' TURN_WG_IF TURN_WG_CLIENTS TURN_WG_DIR TURN_WG_CONF TWG_H TWG_IFB TURN_STATE SERVER_CONF \
+    turn_get turn_wg_clients _turn_wg_client_file _twg_get _twg_set _twg_counters turnwg_used turnwg_block turnwg_unblock \
+    _turn_wg_write_conf turn_wg_apply_peers turnwg_speed_clear _twg_batch turnwg_speed_apply turnwg_run _turn_wg_get_addr _twg_peer_meta write_file || return 1
+  write_unit "$TURN_WG_SVC" <<EOF
+[Unit]
+Description=AWG Toolza — TURN-клиенты обычного WG: срок, лимиты, скорость
+After=network-online.target $TURN_WG_UNIT
+[Service]
+Type=oneshot
+ExecStart=$TURN_WG_SCRIPT
+EOF
+  write_unit "$TURN_WG_TIMER" <<'EOF'
+[Unit]
+Description=AWG Toolza — проверка TURN-клиентов обычного WG раз в 20 секунд
+[Timer]
+OnBootSec=40
+OnUnitActiveSec=20
+AccuracySec=5
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl enable --now "$TURN_WG_TIMER" &>/dev/null || true
+}
+
+# ── Пользователи wdtt/csqtt: свой пароль на клиента, управление в БД сервера ──
+# csqtt — живой HTTP API панели (без перезапуска); wdtt — passwords.json + перезапуск
+# (у WDTT нет HTTP-API, только Telegram-бот, поэтому правка файла и рестарт).
+
+turn_csqtt_webpass() {  # фиксированный пароль веб-панели csqtt (для API)
+  local p; p=$(turn_get csqtt_webpass)
+  if [[ -z "$p" ]]; then
+    p=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)
+    turn_set csqtt_webpass "$p"
+  fi
+  echo "$p"
+}
+
+_csqtt_api() {  # METHOD PATH [JSON] — вход в панель csqtt и запрос
+  local method="$1" path="$2" data="${3:-}" port cookie
+  port=$(turn_csqtt_web_port)
+  cookie=$(mktemp) || return 1
+  curl -sk -m 8 -c "$cookie" -X POST "https://127.0.0.1:$port/api/login" \
+    -H "Content-Type: application/json" \
+    -d "{\"user\":\"admin\",\"pass\":\"$(turn_csqtt_webpass)\"}" -o /dev/null 2>/dev/null \
+    || { rm -f "$cookie"; err "csqtt: вход в API не удался"; return 1; }
+  if [[ -n "$data" ]]; then
+    curl -sk -m 12 -b "$cookie" -X "$method" "https://127.0.0.1:$port$path" -H "Content-Type: application/json" -d "$data" 2>/dev/null
+  else
+    curl -sk -m 12 -b "$cookie" -X "$method" "https://127.0.0.1:$port$path" 2>/dev/null
+  fi
+  rm -f "$cookie"
+}
+
+_wdtt_edit() {  # add|del|set pass [поле значение] — правка passwords.json
+  local cmd="$1" pass="$2" f="${3:-}" v="${4:-}"
+  python3 - "$cmd" "$pass" "$f" "$v" <<'PY'
+import json, sys, os
+cmd, pass_, field, val = sys.argv[1:5]
+p = "/etc/wdtt/passwords.json"
+d = json.load(open(p))
+pws = d.setdefault("passwords", {})
+if cmd == "add":
+    if pass_ in pws:
+        print("exists"); sys.exit(3)
+    pws[pass_] = {"device_id": "", "expires_at": 0, "down_bytes": 0, "up_bytes": 0}
+elif cmd == "del":
+    pws.pop(pass_, None)
+elif cmd == "set":
+    e = pws.setdefault(pass_, {"device_id": "", "expires_at": 0, "down_bytes": 0, "up_bytes": 0})
+    if field in ("expires_at", "down_bytes", "up_bytes"):
+        val = int(val)
+    elif field == "is_deactivated":
+        val = str(val) in ("1", "true", "True")
+    e[field] = val
+tmp = p + ".tmp"
+json.dump(d, open(tmp, "w"), ensure_ascii=False, indent=1)
+os.replace(tmp, p)
+print("ok")
+PY
+}
+
+# Имена пользователей WDTT: passwords.json имени не хранит — держим своё отображение
+# pass→имя рядом с состоянием TURN (переживает перезапуск wdtt).
+_wdtt_names_file() { echo "$TURN_DIR/wdtt-names.json"; }
+_wdtt_name_set() {  # pass имя
+  local f; f=$(_wdtt_names_file); mkdir -p "$TURN_DIR" 2>/dev/null
+  python3 - "$f" "$1" "$2" <<'PY'
+import json, sys, os
+f, pw, name = sys.argv[1:4]
+try: d = json.load(open(f))
+except Exception: d = {}
+d[pw] = name
+tmp = f + ".tmp"; json.dump(d, open(tmp, "w"), ensure_ascii=False); os.replace(tmp, f)
+PY
+}
+_wdtt_name_del() {  # pass
+  local f; f=$(_wdtt_names_file); [[ -f "$f" ]] || return 0
+  python3 - "$f" "$1" <<'PY'
+import json, sys, os
+f, pw = sys.argv[1:3]
+try: d = json.load(open(f))
+except Exception: d = {}
+d.pop(pw, None)
+tmp = f + ".tmp"; json.dump(d, open(tmp, "w"), ensure_ascii=False); os.replace(tmp, f)
+PY
+}
+
+# Главный пароль варианта как пользователь (как у csqtt): у wdtt в passwords.json его
+# может не быть — заведём, чтобы серверным паролем тоже можно было подключаться.
+turn_user_ensure_main() {  # wdtt
+  [[ "$1" == wdtt ]] || return 0
+  local pw has; pw=$(turn_get wdtt_pass); [[ -n "$pw" ]] || return 0
+  has=$(python3 - "$pw" <<'PY'
+import json, sys
+pw = sys.argv[1]
+try: d = json.load(open("/etc/wdtt/passwords.json"))
+except Exception: print("no"); raise SystemExit
+print("yes" if pw in (d.get("passwords") or {}) else "no")
+PY
+)
+  [[ "$has" == "no" ]] || return 0
+  _wdtt_edit add "$pw" >/dev/null 2>&1 && _wdtt_name_set "$pw" "сервер"
+  systemctl restart "$(_turn_unit wdtt)" &>/dev/null || true
+}
+
+turn_user_list() {  # wdtt|csqtt → TAB: pass name ip expires disabled down up sessions peer
+  local mf; mf=$(_turn_user_meta_file)
+  case "$1" in
+    csqtt) _csqtt_api GET /api/clients | python3 -c '
+import sys, json
+mf = sys.argv[1]
+try: meta = json.load(open(mf))
+except Exception: meta = {}
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(0)
+for c in data:
+    pw = str(c.get("password", ""))
+    peer = (meta.get("csqtt:" + pw) or {}).get("peer", "")
+    print("\t".join(str(x) for x in (pw, c.get("name", ""), c.get("ip", ""),
+          c.get("expires", 0), 0 if c.get("active") else 1, c.get("down", 0), c.get("up", 0),
+          c.get("active_sessions", 0), peer)))' "$mf" ;;
+    wdtt) turn_user_ensure_main wdtt >/dev/null 2>&1 || true
+          python3 - "$(_wdtt_names_file)" "$mf" <<'PY'
+import json, sys
+try: names = json.load(open(sys.argv[1]))
+except Exception: names = {}
+try: meta = json.load(open(sys.argv[2]))
+except Exception: meta = {}
+try: d = json.load(open("/etc/wdtt/passwords.json"))
+except Exception: raise SystemExit(0)
+devs = d.get("devices") or {}
+for pw, e in (d.get("passwords") or {}).items():
+    dev = e.get("device_id", ""); ip = (devs.get(dev) or {}).get("ip", "")
+    name = names.get(pw, "") or dev or "—"
+    peer = (meta.get("wdtt:" + pw) or {}).get("peer", "")
+    print("\t".join(str(x) for x in (pw, name, ip or "—", e.get("expires_at", 0),
+          1 if e.get("is_deactivated") else 0, e.get("down_bytes", 0), e.get("up_bytes", 0), 0, peer)))
+PY
+    ;;
+  esac
+}
+
+turn_user_add() {  # wdtt|csqtt ИМЯ [дней] → печатает выданный пароль
+  local v="$1" name="$2" days="${3:-0}" pass out
+  [[ -n "$name" ]] || { err "Нужно имя"; return 1; }
+  case "$v" in
+    csqtt)
+      out=$(_csqtt_api POST /api/clients "{\"name\":\"$name\",\"days\":$days}")
+      pass=$(printf '%s' "$out" | python3 -c 'import sys,json
+try: print(json.load(sys.stdin).get("password",""))
+except Exception: print("")')
+      [[ -n "$pass" ]] || { err "csqtt: не удалось создать пользователя"; return 1; }
+      printf '%s\n' "$pass" ;;
+    wdtt)
+      pass=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)
+      _wdtt_edit add "$pass" >/dev/null || { err "wdtt: не удалось добавить"; return 1; }
+      _wdtt_name_set "$pass" "$name"
+      if [[ "$days" =~ ^[0-9]+$ && "$days" -gt 0 ]]; then
+        _wdtt_edit set "$pass" expires_at "$(( $(date +%s) + days * 86400 ))" >/dev/null
+      fi
+      systemctl restart "$(_turn_unit wdtt)" &>/dev/null || true
+      printf '%s\n' "$pass" ;;
+    *) err "wdtt|csqtt"; return 1 ;;
+  esac
+}
+
+turn_user_del() {  # wdtt|csqtt ПАРОЛЬ
+  case "$1" in
+    csqtt) _csqtt_api POST /api/clients/batch-delete "{\"passwords\":[\"$2\"]}" >/dev/null ;;
+    wdtt) _wdtt_edit del "$2" >/dev/null; _wdtt_name_del "$2"; systemctl restart "$(_turn_unit wdtt)" &>/dev/null || true ;;
+    *) return 1 ;;
+  esac
+}
+
+turn_user_toggle() {  # wdtt|csqtt ПАРОЛЬ on|off
+  local act d
+  if [[ "$3" == off ]]; then act=false d=1; else act=true d=0; fi
+  case "$1" in
+    csqtt) _csqtt_api POST /api/clients/batch-toggle "{\"passwords\":[\"$2\"],\"active\":$act}" >/dev/null ;;
+    wdtt) _wdtt_edit set "$2" is_deactivated "$d" >/dev/null; systemctl restart "$(_turn_unit wdtt)" &>/dev/null || true ;;
+    *) return 1 ;;
+  esac
+}
+
+turn_user_extend() {  # wdtt|csqtt ПАРОЛЬ ДНЕЙ
+  local days="${3:-0}"
+  [[ "$days" =~ ^[0-9]+$ ]] || { err "Дней: число"; return 1; }
+  case "$1" in
+    csqtt) _csqtt_api POST /api/clients/batch-extend "{\"passwords\":[\"$2\"],\"days\":$days}" >/dev/null ;;
+    wdtt) _wdtt_edit set "$2" expires_at "$(( $(date +%s) + days * 86400 ))" >/dev/null; systemctl restart "$(_turn_unit wdtt)" &>/dev/null || true ;;
+    *) return 1 ;;
+  esac
+}
+
+turn_user_reset() {  # wdtt|csqtt ПАРОЛЬ — сброс трафика
+  case "$1" in
+    csqtt) _csqtt_api POST /api/clients/batch-reset-traffic "{\"passwords\":[\"$2\"]}" >/dev/null ;;
+    wdtt) _wdtt_edit set "$2" down_bytes 0 >/dev/null; _wdtt_edit set "$2" up_bytes 0 >/dev/null; systemctl restart "$(_turn_unit wdtt)" &>/dev/null || true ;;
+    *) return 1 ;;
+  esac
+}
+
+turn_user_ip() {  # wdtt|csqtt ПАРОЛЬ → IP клиента на сервере
+  turn_user_list "$1" | awk -F'\t' -v p="$2" '$1 == p {print $3; exit}'
+}
+
+turn_user_link() {  # csqtt ПАРОЛЬ → родная ссылка csqtt:// для приложения csqtt
+  case "$1" in
+    csqtt)
+      _csqtt_api GET /api/clients | python3 -c '
+import sys, json
+pw = sys.argv[1]
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(1)
+for c in data:
+    if c.get("password") == pw:
+        print(c.get("link", "")); break' "$2" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Мета пользователей wdtt/csqtt, которой нет в их БД (пара к awg0 и т.п.):
+# $TURN_DIR/user-meta.json, ключ «v:pass» → объект.
+_turn_user_meta_file() { echo "$TURN_DIR/user-meta.json"; }
+turn_user_meta_get() {  # v pass поле
+  python3 - "$(_turn_user_meta_file)" "$1:$2" "$3" <<'PY' 2>/dev/null
+import json, sys
+f, k, fld = sys.argv[1:4]
+try: d = json.load(open(f))
+except Exception: d = {}
+print((d.get(k) or {}).get(fld, "") or "")
+PY
+}
+turn_user_meta_set() {  # v pass поле значение|-
+  local f; f=$(_turn_user_meta_file); mkdir -p "$TURN_DIR" 2>/dev/null
+  python3 - "$f" "$1:$2" "$3" "$4" <<'PY'
+import json, sys, os
+f, k, fld, val = sys.argv[1:5]
+try: d = json.load(open(f))
+except Exception: d = {}
+e = d.setdefault(k, {})
+if val == "-": e.pop(fld, None)
+else: e[fld] = val
+if not e: d.pop(k, None)
+tmp = f + ".tmp"; json.dump(d, open(tmp, "w"), ensure_ascii=False); os.replace(tmp, f)
+PY
+}
+turn_user_peer() {  # wdtt|csqtt ПАРОЛЬ <клиент awg0>|-
+  local v="$1" pw="$2" awg="${3:-}"
+  if [[ "$awg" == "-" || -z "$awg" ]]; then turn_user_meta_set "$v" "$pw" peer -; ok "Пара снята"; return 0; fi
+  client_exists "$awg" || { err "Клиента awg0 $awg нет"; return 1; }
+  turn_user_meta_set "$v" "$pw" peer "$awg"; ok "Пара: $awg"
+}
+turn_user_expire() {  # wdtt|csqtt ПАРОЛЬ дней|none
+  local v="$1" pw="$2" days="${3:-}"
+  if [[ "$days" == none || "$days" == 0 || -z "$days" ]]; then
+    case "$v" in
+      wdtt) _wdtt_edit set "$pw" expires_at 0 >/dev/null; systemctl restart "$(_turn_unit wdtt)" &>/dev/null || true ;;
+      csqtt) _csqtt_api POST /api/clients/batch-extend "{\"passwords\":[\"$pw\"],\"days\":0}" >/dev/null ;;
+    esac
+    ok "Срок снят"; return 0
+  fi
+  [[ "$days" =~ ^[0-9]+$ ]] || { err "Дней: число"; return 1; }
+  turn_user_extend "$v" "$pw" "$days"
+}
+
+# Полностью убрать обычный WG для TURN (wgturn0): служба, конфиг, клиенты, состояние
+turn_wg_remove() {
+  systemctl disable --now "$TURN_WG_UNIT" &>/dev/null || true
+  _turn_wg_nat down
+  rm -f "$TURN_WG_CONF"
+  rm -rf "$TURN_WG_DIR"
+  # Снимаем состояние WG и назначение srtp/cac напрямую (без turn_set_backend:
+  # он бы перезапустил/переустановил ещё включённый srtp и пересоздал wgturn0)
+  { grep -vE '^(wg_on|wg_port|wg_priv|wg_pub|srtp_backend|cac_backend)=' "$TURN_STATE" 2>/dev/null || true; } \
+    | write_file "$TURN_STATE" 600 2>/dev/null || true
+  ok "Обычный WG для TURN удалён (клиенты и настройки сняты)"
+}
+
+# Полностью убрать один вариант TURN: служба, бинарь, настройки и его данные
+turn_remove_variant() {
+  local v="${1:-}"
+  _turn_is_variant "$v" || { err "Вариант: $(turn_variants)"; return 1; }
+  systemctl disable --now "$(_turn_unit "$v")" &>/dev/null || true
+  systemctl reset-failed "$(_turn_unit "$v")" &>/dev/null || true
+  remove_unit "$(_turn_unit "$v")"
+  rm -f "$(_turn_bin "$v")" 2>/dev/null || true
+  ufw_delete_matching "$TURN_TAG" 2>/dev/null || true
+  # Сначала выключаем вариант в состоянии — чтобы turn_wg_remove не перезапустил его
+  { grep -vE "^${v}(_port|_pass|_backend|_mode|_webpass)?=" "$TURN_STATE" 2>/dev/null || true; } \
+    | write_file "$TURN_STATE" 600 2>/dev/null || true
+  case "$v" in
+    wdtt)
+      rm -rf /etc/wdtt 2>/dev/null || true
+      rm -f "$(_wdtt_names_file)" 2>/dev/null || true ;;
+    csqtt) rm -rf /etc/csqtt 2>/dev/null || true ;;
+    srtp) turn_wg_remove ;;
+  esac
+  # мета (пары) пользователей этого варианта
+  python3 - "$(_turn_user_meta_file)" "${v}:" <<'PY' 2>/dev/null || true
+import json, sys, os
+f, pref = sys.argv[1:3]
+try: d = json.load(open(f))
+except Exception: sys.exit(0)
+for k in [k for k in d if k.startswith(pref)]: d.pop(k, None)
+tmp = f + ".tmp"; json.dump(d, open(tmp, "w"), ensure_ascii=False); os.replace(tmp, f)
+PY
+  ok "TURN ($v) удалён полностью (служба, бинарь, настройки, пользователи)"
+}
+
 # ═════ cert ═════
 # HTTPS-сертификат сервера — Let's Encrypt через acme.sh: на IP (профиль
 # shortlived, ~6 дней, продление каждые 3 дня) или на домен (90 дней).
@@ -14131,6 +15855,7 @@ _restore_tunnels() {  # каталог бэкапа
     _tunfail_units || true
   fi
   rudirect_on && { _rudirect_emit && "$RUDIRECT_SCRIPT" apply; } &>/dev/null
+  dnsmasq_ensure || true   # восстановили домены — поднять службу, если режим включён
   rm -f "$XRAY_STATE"
   [[ -f "$EXITS_STATE" ]] && exits_state_set state inactive
   for n in $(exits_nodes); do systemctl enable --now "awg-quick@awg-exit-$n" &>/dev/null || warn "Нода $n не поднялась"; done
@@ -17743,11 +19468,11 @@ smtpblock_remove() {
 #
 # Как устроено: набор ipset сетей РФ плюс свои адреса «всегда напрямую»,
 # минус «всегда через туннель» (записи nomatch). Пакеты клиентов (awg0,
-# wgobf0) к этим сетям помечаются в mangle PREROUTING, а правило ip rule
-# с приоритетом 90 — раньше правил туннелей (100-249) — отправляет помеченные
-# в main: туда же, куда идут клиенты без туннеля. Свой трафик сервера и
-# пакеты к его адресам не трогаются. У Xray своё «РФ напрямую» (по доменам и
-# geoip) — оно работает вместе с этим.
+# wgobf0 и TURN-транспорты: wgturn0/wdtt0/csqtt1) к этим сетям помечаются в
+# mangle PREROUTING, а правило ip rule с приоритетом 90 — раньше правил
+# туннелей (100-249) — отправляет помеченные в main: туда же, куда идут
+# клиенты без туннеля. Свой трафик сервера и пакеты к его адресам не
+# трогаются. У Xray своё «РФ напрямую» (по доменам и geoip) — работает вместе.
 #
 # Список — ipverse/rir-ip (по данным RIPE), запасной — ipdeny. Проверка — как
 # у антисканера, плюс границы под Россию (RUDIRECT_MIN и др.): не прошёл —
@@ -17823,6 +19548,28 @@ _rud_fetch() {
 # разрешаются в адреса при каждом применении — таймер перечитывает их раз в час.
 _rud_user_file() { echo "$RUDIRECT_USER/$1.list"; }   # direct|tunnel
 
+# Домены direct.list: без подсетей, комментариев и пустых строк
+_rud_domains() {
+  local f line
+  f=$(_rud_user_file direct)
+  [[ -s "$f" ]] || return 0
+  while IFS= read -r line; do
+    line="${line%%#*}"; line="${line//[[:space:]]/}"
+    [[ "$line" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] && echo "$line"
+  done < "$f" | sort -u
+}
+
+# Хосты для серверного резолва: сам домен и www (частый поддомен). Остальные
+# поддомены ловит dnsmasq, пока включён шифрованный DNS; без него — только эти.
+_rud_dom_hosts() {
+  local d
+  while IFS= read -r d; do
+    [[ -n "$d" ]] || continue
+    echo "$d"
+    [[ "$d" == www.* ]] || echo "www.$d"
+  done < <(_rud_domains)
+}
+
 # DNS не ответил (сбой, служба на загрузке стартует раньше сети) — берутся
 # адреса с прошлого раза: иначе сайт из «через туннель» уходил бы напрямую.
 _rud_user_cidrs() {  # direct|tunnel → подсети
@@ -17846,6 +19593,55 @@ _rud_has_domains() { grep -hvE '^[[:space:]]*(#|$)|^[[:space:]]*[0-9./]+[[:space
 _rud_rule() {  # интерфейс → RUDIRECT_RULE
   RUDIRECT_RULE=(-i "$1" -m set --match-set "$RUDIRECT_SET" dst -m addrtype ! --dst-type LOCAL
                  -m comment --comment "$RUDIRECT_TAG" -j MARK --set-xmark "$RUDIRECT_MARK")
+}
+
+# Домены direct.list, адреса которых наполняет dnsmasq: отдельный набор и
+# правило. Набор создаёт dnsmasq_up — пока его нет, правило не ставим
+# (iptables не примет ссылку на несуществующий набор).
+_rud_dom_set_on() { ipset list -n "$DNSMASQ_SET4" &>/dev/null; }
+_rud_rule_dom() {  # интерфейс → RUDIRECT_RULE_DOM
+  RUDIRECT_RULE_DOM=(-i "$1" -m set --match-set "$DNSMASQ_SET4" dst -m addrtype ! --dst-type LOCAL
+                     -m comment --comment "$RUDIRECT_TAG" -j MARK --set-xmark "$RUDIRECT_MARK")
+}
+
+# ipset не переживает перезагрузку: набор доменов создаёт dnsmasq_up, но при
+# загрузке rudirect применяется раньше — создаём сами, чтобы правило встало
+# сразу, а не после первого часового heal. Набор нужен и без шифрованного DNS:
+# его наполняет таймер `domains` резолвом direct.list.
+_rud_dom_prepare() {
+  [[ "$(_rud_get ON)" == 1 ]] || return 0
+  # Нет доменов — набор и правило не нужны (подсети идут в основной набор)
+  [[ -n "$(_rud_domains)" ]] || return 0
+  command -v ipset &>/dev/null || return 1
+  ipset create "$DNSMASQ_SET4" hash:ip family inet timeout "$DNSMASQ_TTL" -exist 2>/dev/null
+}
+
+# Резолв direct.list на сервере и наполнение набора: домены работают «РФ
+# напрямую» и без перехвата DNS (когда dnsmasq не поднят). Адреса с TTL —
+# снятые из списка домены перестают быть «напрямую» сами.
+_rud_dom_resolve() {
+  local d ip v
+  [[ "$(_rud_get ON)" == 1 ]] || return 0
+  mkdir -p "$RUDIRECT_DIR" && chmod 700 "$RUDIRECT_DIR" 2>/dev/null
+  touch "$RUDIRECT_DIR/domains"    # отметка для rudirect_watchdog
+  _rud_dom_prepare || return 1
+  while IFS= read -r d; do
+    [[ -n "$d" ]] || continue
+    while IFS= read -r ip; do
+      v=$(_antiscan_parse 4 <<< "$ip") || continue
+      [[ -n "$v" ]] || continue
+      ipset add "$DNSMASQ_SET4" "${v%/32}" -exist 2>/dev/null || true
+    done < <(getent ahostsv4 "$d" 2>/dev/null | awk '{print $1}' | sort -u | head -8)
+  done < <(_rud_dom_hosts)
+  # Набор мог пропасть вместе с правилом — вернуть правило, если его нет
+  rudirect_rules_ok || _rud_rules_up
+  return 0
+}
+
+# Снять все копии правила (повтор — пока -D находит совпадение)
+_rud_del_rule() {
+  local guard=0
+  while (( guard++ < 32 )) && iptables -t mangle -D PREROUTING "$@" 2>/dev/null; do :; done
 }
 
 # Без «ip rule show | grep -q»: grep выходит на первой строке, ip получает
@@ -17876,9 +19672,15 @@ _rud_rpf_ok() {
 }
 
 _rud_rpf_loose() {
-  local dev
+  local dev cur
   for dev in $(_rud_uplinks); do
     _rud_rpf_strict "$dev" || continue
+    # Запоминаем прежнее значение (только при первом переводе), чтобы вернуть при выключении
+    cur=$(cat "$RUDIRECT_RPF/$dev/rp_filter" 2>/dev/null) || cur=""
+    if [[ -n "$cur" ]] && ! grep -q "^$dev=" "$RUDIRECT_RPFSAVE" 2>/dev/null; then
+      mkdir -p "$(dirname "$RUDIRECT_RPFSAVE")"
+      echo "$dev=$cur" >> "$RUDIRECT_RPFSAVE"
+    fi
     if echo 2 > "$RUDIRECT_RPF/$dev/rp_filter" 2>/dev/null; then
       _rud_log "rp_filter на $dev: строгий → мягкий (иначе ответы сайтов РФ отбрасываются)"
     else
@@ -17889,37 +19691,61 @@ _rud_rpf_loose() {
   return 0
 }
 
+# Интерфейсы клиентов, к которым применяется «РФ напрямую»: awg0, обфускатор и
+# TURN-транспорты (wgturn0 — srtp; wdtt0 — WDTT; csqtt1 — csqtt). TURN-интерфейсы
+# создают их серверы, поэтому для постановки берём только существующие, а для
+# снятия — весь известный список (чтобы не осталось правил после падения сервера).
+_rud_devs() {
+  local dev
+  printf '%s %s' "$AWG_IF" "$WGOBF_IF"
+  for dev in "$TURN_WG_IF" "$TURN_WDTT_IF" "$TURN_CSQTT_IF"; do
+    [[ -n "$dev" ]] && ip link show "$dev" &>/dev/null && printf ' %s' "$dev"
+  done
+}
+_rud_devs_all() { printf '%s %s %s %s %s' "$AWG_IF" "$WGOBF_IF" "$TURN_WG_IF" "$TURN_WDTT_IF" "$TURN_CSQTT_IF"; }
+
 _rud_rules_up() {
   local dev
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
+  _rud_dom_prepare || true
+  # Порядок A2: сначала правило маршрутизации (и мягкий rp_filter), потом метка —
+  # помеченный пакет уже должен иметь куда идти
+  _rud_ip_rule_on || ip rule add fwmark "$RUDIRECT_MARK" lookup main priority "$RUDIRECT_PRIO" || return 1
+  _rud_rpf_loose || return 1
+  for dev in $(_rud_devs); do
     _rud_rule "$dev"
     iptables -t mangle -C PREROUTING "${RUDIRECT_RULE[@]}" 2>/dev/null \
       || iptables -t mangle -I PREROUTING 1 "${RUDIRECT_RULE[@]}" || return 1
+    if _rud_dom_set_on; then
+      _rud_rule_dom "$dev"
+      iptables -t mangle -C PREROUTING "${RUDIRECT_RULE_DOM[@]}" 2>/dev/null \
+        || iptables -t mangle -I PREROUTING 1 "${RUDIRECT_RULE_DOM[@]}" || return 1
+    fi
   done
-  _rud_ip_rule_on || ip rule add fwmark "$RUDIRECT_MARK" lookup main priority "$RUDIRECT_PRIO" || return 1
-  _rud_rpf_loose || return 1
   ip route flush cache 2>/dev/null || true
 }
 
 _rud_rules_down() {
-  local dev guard
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
-    _rud_rule "$dev"; guard=0
-    while (( guard++ < 32 )) && iptables -t mangle -D PREROUTING "${RUDIRECT_RULE[@]}" 2>/dev/null; do :; done
+  local dev guard=0
+  for dev in $(_rud_devs_all); do
+    _rud_rule "$dev"; _rud_del_rule "${RUDIRECT_RULE[@]}"
+    _rud_rule_dom "$dev"; _rud_del_rule "${RUDIRECT_RULE_DOM[@]}"
   done
-  guard=0
   while (( guard++ < 32 )) && ip rule del fwmark "$RUDIRECT_MARK" lookup main priority "$RUDIRECT_PRIO" 2>/dev/null; do :; done
   return 0
 }
 
-# Правила на месте: набор, метки для awg0 и wgobf0, правило маршрутизации
-# и не строгий rp_filter на аплинке
+# Правила на месте: набор, метки для awg0/wgobf0 и TURN-интерфейсов, правило
+# маршрутизации и не строгий rp_filter на аплинке
 rudirect_rules_ok() {
   local dev
   ipset list -n "$RUDIRECT_SET" &>/dev/null || return 1
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
+  for dev in $(_rud_devs); do
     _rud_rule "$dev"
     iptables -t mangle -C PREROUTING "${RUDIRECT_RULE[@]}" 2>/dev/null || return 1
+    if _rud_dom_set_on; then
+      _rud_rule_dom "$dev"
+      iptables -t mangle -C PREROUTING "${RUDIRECT_RULE_DOM[@]}" 2>/dev/null || return 1
+    fi
   done
   _rud_ip_rule_on && _rud_rpf_ok
 }
@@ -17955,10 +19781,19 @@ _rud_apply() {
 }
 
 rudirect_down() {
-  local s
+  local s dev val
   _rud_rules_down
+  # Возвращаем rp_filter, который переводили в мягкий (только свои изменения)
+  if [[ -s "$RUDIRECT_RPFSAVE" ]]; then
+    while IFS='=' read -r dev val; do
+      [[ -n "$dev" && -n "$val" ]] && echo "$val" > "$RUDIRECT_RPF/$dev/rp_filter" 2>/dev/null
+    done < "$RUDIRECT_RPFSAVE"
+    _rud_log "rp_filter возвращён на прежние значения: $(tr '\n' ' ' < "$RUDIRECT_RPFSAVE")"
+    rm -f "$RUDIRECT_RPFSAVE"
+  fi
   command -v ipset &>/dev/null || return 0
-  for s in "$RUDIRECT_SET" "$RUDIRECT_SET-new"; do ipset destroy "$s" 2>/dev/null || true; done
+  # Основной набор и набор доменов (владелец — режим, не dnsmasq): правила уже сняты
+  for s in "$RUDIRECT_SET" "$RUDIRECT_SET-new" "$DNSMASQ_SET4"; do ipset destroy "$s" 2>/dev/null || true; done
   ip route flush cache 2>/dev/null || true
   return 0
 }
@@ -17976,6 +19811,7 @@ rudirect_run() {
   case "$mode" in
     update) _rud_fetch || true; _rud_apply || rc=$? ;;
     apply) _rud_apply || rc=$? ;;
+    domains) _rud_dom_resolve || rc=$? ;;
     heal)
       touch "$RUDIRECT_DIR/heal"
       upd=$(_rud_get UPDATED)
@@ -17988,7 +19824,7 @@ rudirect_run() {
       elif _rud_has_domains; then
         _rud_apply || rc=$?           # адреса доменов из своих списков меняются
       fi ;;
-    *) echo "использование: ${0##*/} apply|update|heal|off" >&2; return 2 ;;
+    *) echo "использование: ${0##*/} apply|update|domains|heal|off" >&2; return 2 ;;
   esac
   return "$rc"
 }
@@ -17997,11 +19833,12 @@ rudirect_run() {
 _rudirect_emit() {
   emit_script "$RUDIRECT_SCRIPT" 'rudirect_run "$@"' \
     RUDIRECT_DIR RUDIRECT_CONF RUDIRECT_USER RUDIRECT_LOG RUDIRECT_SET RUDIRECT_TAG RUDIRECT_MARK RUDIRECT_PRIO \
-    RUDIRECT_SRCS RUDIRECT_MIN RUDIRECT_MINADDR RUDIRECT_MAX4 RUDIRECT_RPF RUDIRECT_TG_NETS AWG_IF WGOBF_IF OWN_IFACES \
+    RUDIRECT_SRCS RUDIRECT_MIN RUDIRECT_MINADDR RUDIRECT_MAX4 RUDIRECT_RPF RUDIRECT_RPFSAVE RUDIRECT_TG_NETS \
+    DNSMASQ_SET4 DNSMASQ_TTL AWG_IF WGOBF_IF OWN_IFACES TURN_WG_IF TURN_WDTT_IF TURN_CSQTT_IF \
     write_file _rud_get _rud_set _rud_log _rud_fail _antiscan_parse _antiscan_span _antiscan_load _antiscan_inside rudirect_tg_on _rud_tg_nets \
-    _rud_fetch _rud_user_file _rud_user_cidrs _rud_has_domains _rud_rule _rud_ip_rule_on _rud_uplinks \
-    _rud_rpf_strict _rud_rpf_ok _rud_rpf_loose _rud_rules_up \
-    _rud_rules_down rudirect_rules_ok _rud_apply rudirect_down rudirect_run || return 1
+    _rud_fetch _rud_user_file _rud_domains _rud_dom_hosts _rud_user_cidrs _rud_has_domains _rud_rule _rud_ip_rule_on _rud_uplinks \
+    _rud_rpf_strict _rud_rpf_ok _rud_rpf_loose _rud_rules_up _rud_dom_set_on _rud_rule_dom _rud_dom_prepare _rud_dom_resolve _rud_del_rule \
+    _rud_devs _rud_devs_all _rud_rules_down rudirect_rules_ok _rud_apply rudirect_down rudirect_run || return 1
   write_unit "$RUDIRECT_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — РФ напрямую: клиенты в туннеле ходят к сетям России мимо него
@@ -18022,8 +19859,8 @@ WantedBy=multi-user.target
 EOF
   write_unit "${RUDIRECT_TIMER%.timer}.service" <<EOF
 [Unit]
-Description=AWG Toolza — РФ напрямую: правила на месте, домены раз в час, список раз в сутки
-After=network-online.target
+Description=AWG Toolza — РФ напрямую: правила на месте, список раз в сутки
+After=network-online.target dnscrypt-proxy.service
 Wants=network-online.target
 
 [Service]
@@ -18042,11 +19879,40 @@ RandomizedDelaySec=300
 [Install]
 WantedBy=timers.target
 EOF
+  # Домены direct.list — на сервере раз в 10 минут: работает и без перехвата
+  # DNS, когда dnsmasq не поднят
+  write_unit "${RUDIRECT_TIMER%.timer}-domains.service" <<EOF
+[Unit]
+Description=AWG Toolza — РФ напрямую: домены direct.list в ipset
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$RUDIRECT_SCRIPT domains
+EOF
+  write_unit "${RUDIRECT_TIMER%.timer}-domains.timer" <<'EOF'
+[Unit]
+Description=AWG Toolza — РФ напрямую: резолв доменов раз в 10 минут
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=600
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# Все юниты режима — снять одним списком (служба, часовой таймер, таймер доменов)
+rudirect_units() {
+  echo "$RUDIRECT_UNIT" "$RUDIRECT_TIMER" "${RUDIRECT_TIMER%.timer}.service" \
+       "${RUDIRECT_TIMER%.timer}-domains.timer" "${RUDIRECT_TIMER%.timer}-domains.service"
 }
 
 rudirect_enable() {
-  local rc=0 cc
-  server_exists || { err "Сервер не создан"; return 1; }
+  local rc=0 cc  server_exists || { err "Сервер не создан"; return 1; }
   if rublock_on; then
     err "Включено «РФ мимо VPN» — это противоположный режим: там клиентам отказано в сетях России. Сначала выключи его (Сервер → РФ мимо VPN)"
     return 1
@@ -18054,11 +19920,25 @@ rudirect_enable() {
   need_cmds ipset:ipset flock:util-linux || return 1
   _rud_set ON 1
   _rudirect_emit || { _rud_set ON 0; err "Не удалось записать службу"; return 1; }
+  # Домены direct.list наполняет dnsmasq — поднимаем его до переключения DNAT
+  if dns_installed && ! dnsmasq_can_ipset; then
+    warn "dnsmasq без поддержки ipset — домены будут только серверным резолвом (таймер)"
+  fi
+  if dnsmasq_wanted; then
+    if ! { need_cmds dnsmasq:dnsmasq-base && dnsmasq_up; }; then
+      _rud_set ON 0
+      "$RUDIRECT_SCRIPT" off &>/dev/null || true
+      dnsmasq_down
+      err "dnsmasq не поднялся ($DNSMASQ_UNIT) — «РФ напрямую» не включено, DNS клиентов не тронут"
+      return 1
+    fi
+  fi
   info "Скачиваю и проверяю список сетей России..."
   "$RUDIRECT_SCRIPT" update || rc=$?
   if (( rc )); then
     _rud_set ON 0
     "$RUDIRECT_SCRIPT" off &>/dev/null || true
+    dnsmasq_down 2>/dev/null || true
     case $rc in
       3) err "Список сетей России не получен: $(_rud_get ERROR)" ;;
       75) err "Занято другой операцией — повтори через минуту" ;;
@@ -18069,6 +19949,9 @@ rudirect_enable() {
   systemctl enable "$RUDIRECT_UNIT" &>/dev/null || true
   systemctl enable --now "$RUDIRECT_TIMER" &>/dev/null || true
   networkd_keep_rules
+  systemctl enable --now "${RUDIRECT_TIMER%.timer}-domains.timer" &>/dev/null || true
+  # Клиентский DNS теперь идёт через dnsmasq: переставляем DNAT с dnscrypt
+  if dns_installed; then dns_rules_down; dns_rules_up; fi
   log_info "РФ напрямую: включено"
   ok "РФ напрямую включено: $(rudirect_summary)"
   cc=$(rudirect_abroad) && warn "$(_rud_abroad_text "$cc")"
@@ -18079,7 +19962,9 @@ rudirect_enable() {
 rudirect_disable() {
   local held=0
   _rud_set ON 0
-  remove_unit "$RUDIRECT_TIMER" "${RUDIRECT_TIMER%.timer}.service" "$RUDIRECT_UNIT"
+  # Сначала вернуть DNS клиентов прямо в dnscrypt, затем погасить dnsmasq
+  if dns_installed; then dns_rules_down; dns_rules_up; fi
+  remove_unit $(rudirect_units)
   mkdir -p "$RUDIRECT_DIR" && chmod 700 "$RUDIRECT_DIR"
   exec 9>"$RUDIRECT_DIR/.lock"
   flock -w 20 9 && held=1
@@ -18087,6 +19972,7 @@ rudirect_disable() {
   fw_saved_forget "$RUDIRECT_TAG"
   (( held )) || _rud_log "выключение: замок занят дольше 20 с — снято без него"
   exec 9>&-
+  if dns_installed; then dnsmasq_down; fi
   _rud_log "выключено"
   log_info "РФ напрямую: выключено"
   ok "РФ напрямую выключено: клиенты в туннеле снова идут через него ко всем сайтам"
@@ -18095,6 +19981,7 @@ rudirect_disable() {
 rudirect_update() {
   rudirect_on || { err "РФ напрямую — выключено"; return 1; }
   _rudirect_emit || return 1
+  dnsmasq_refresh || true
   "$RUDIRECT_SCRIPT" update || { err "Не удалось применить список — журнал «РФ напрямую»"; return 1; }
   if [[ -n "$(_rud_get ERROR)" ]]; then warn "$(_rud_get ERROR)"; fi
   ok "Список обновлён: $(rudirect_summary)"
@@ -18104,8 +19991,10 @@ rudirect_update() {
 rudirect_repair() {
   rudirect_on || { err "РФ напрямую — выключено"; return 1; }
   _rudirect_emit || return 1
+  dnsmasq_refresh || true
   systemctl enable "$RUDIRECT_UNIT" &>/dev/null || true
   systemctl enable --now "$RUDIRECT_TIMER" &>/dev/null || true
+  systemctl enable --now "${RUDIRECT_TIMER%.timer}-domains.timer" &>/dev/null || true
   "$RUDIRECT_SCRIPT" apply || { err "Не удалось применить — журнал «РФ напрямую»"; return 1; }
   rudirect_rules_ok || { err "Правила не на месте и после починки — журнал «РФ напрямую»"; return 1; }
   ok "Правила на месте: $(rudirect_summary)"
@@ -18146,7 +20035,7 @@ _rud_entry_norm() {  # ввод → нормальная запись или п�
     echo "${v%/32}"     # одиночный адрес — без /32: «1.2.3.4» и «1.2.3.4/32» — одна запись
     return 0
   fi
-  v="${raw,,}"; v="${v#*://}"; v="${v%%/*}"; v="${v%%:*}"
+  v="${raw,,}"; v="${v#*://}"; v="${v%%/*}"; v="${v%%:*}"; v="${v#\*.}"   # *.example.com → example.com
   valid_domain "$v" && echo "$v"
 }
 
@@ -18191,24 +20080,40 @@ rudirect_list_del() {  # direct|tunnel запись|all
 
 _rud_reapply() {
   rudirect_on || { info "РФ напрямую выключено — вступит в силу при включении"; return 0; }
+  # Список доменов правили: dnsmasq перечитывает его, набор — до правил
+  dnsmasq_refresh || true
   _rudirect_emit && "$RUDIRECT_SCRIPT" apply || { err "Не удалось применить — журнал «РФ напрямую»"; return 1; }
 }
 
+# Таймер молчит дольше трёх часов (сброшен, заглох) — перезапустить. Таймер
+# доменов (раз в 10 минут) — тот же надзор, порог час: иначе без шифрованного
+# DNS адреса доменов устареют до TTL набора.
 rudirect_watchdog() {
   rudirect_on || return 0
   blocklist_watchdog "$RUDIRECT_DIR/heal" "$RUDIRECT_CONF" "$RUDIRECT_UNIT" "$RUDIRECT_TIMER" _rudirect_emit
+  if [[ -f "$RUDIRECT_DIR/domains" ]]; then
+    local age
+    age=$(( $(date +%s) - $(stat -c %Y "$RUDIRECT_DIR/domains" 2>/dev/null || echo 0) ))
+    if (( age >= 3600 )); then
+      touch "$RUDIRECT_DIR/domains"
+      timer_heal "${RUDIRECT_TIMER%.timer}-domains.timer"
+      systemctl start --no-block "${RUDIRECT_TIMER%.timer}-domains.service" &>/dev/null || true
+    fi
+  fi
 }
 
 rudirect_remove() {
-  remove_unit "$RUDIRECT_TIMER" "${RUDIRECT_TIMER%.timer}.service" "$RUDIRECT_UNIT"
+  remove_unit $(rudirect_units)
+  _rud_set ON 0
   rudirect_down
   fw_saved_forget "$RUDIRECT_TAG"
+  if dns_installed; then dns_rules_down; dnsmasq_down; fi
   rm -rf "$RUDIRECT_DIR" "$RUDIRECT_SCRIPT" "$RUDIRECT_LOG"
 }
 
 # ── Меню ──────────────────────────────────────────────────
 _rudirect_show() {
-  local upd err c
+  local upd err c dom
   hdr "РФ напрямую"
   echo -e "  ${D}Клиенты в туннеле (WARP, Xray, tun2socks, exit-ноды) ходят к сетям России мимо"
   echo -e "  него, прямо с сервера. Полезно, когда сервер в России, а выход — за границей.${N}"
@@ -18227,6 +20132,16 @@ _rudirect_show() {
   fi
   if rudirect_tg_on; then echo -e "  Telegram  : ${G}напрямую${N} ${D}— с адреса сервера${N}"
   else echo -e "  Telegram  : ${D}через туннель${N}"; fi
+  dom=$(_rud_domains | grep -c . || true)
+  if (( dom )); then
+    echo -e "  Домены    : ${C}$dom${N} ${D}— серверный резолв раз в 10 минут${N}"
+    case "$(dnsmasq_mode)" in
+      dnsmasq)  echo -e "  DNS домены: ${G}● через dnsmasq${N}" ;;
+      fallback) echo -e "  DNS домены: ${Y}▲ dnsmasq не работает — DNS напрямую в dnscrypt${N}" ;;
+      no-ipset) echo -e "  DNS домены: ${Y}▲ сборка dnsmasq без ipset — только серверный резолв${N}" ;;
+      *)        echo -e "  DNS домены: ${D}○ шифрованный DNS выключен — только серверный резолв${N}" ;;
+    esac
+  fi
   upd=$(_rud_get UPDATED)
   [[ -n "$upd" ]] && echo -e "  Список    : обновлён $(date -d "@$upd" '+%d.%m.%Y %H:%M' 2>/dev/null) ${D}($(_rud_get SRC))${N}"
   err=$(_rud_get ERROR)
@@ -19324,16 +21239,6 @@ _tunfail_need() {
   unit_file_exists "$T2S_UNIT" && rt_tunnel_on "$T2S_TABLE"
 }
 
-# systemd-networkd при своём перезапуске (обновление systemd, netplan apply)
-# снимает чужие правила и маршруты — и клиенты уходили бы мимо туннеля, «РФ
-# напрямую» и «РФ мимо VPN». Просим не трогать; действует со следующего его старта.
-networkd_keep_rules() {
-  [[ -f "$NETWORKD_DROPIN" ]] && return 0
-  mkdir -p "${NETWORKD_DROPIN%/*}" 2>/dev/null || return 0
-  printf '%s\n' "# AWG Toolza: правила и маршруты туннелей клиентов ставит она сама" \
-    "[Network]" "ManageForeignRoutingPolicyRules=no" "ManageForeignRoutes=no" | write_file "$NETWORKD_DROPIN" 644 || true
-}
-
 _tunfail_units() {
   if _tunfail_need; then
     networkd_keep_rules
@@ -19394,7 +21299,7 @@ tunfail_watchdog() {
 
 tunfail_remove() {
   remove_unit "$TUNFAIL_TIMER" "$TUNFAIL_UNIT"
-  rm -f "$TUNFAIL_SCRIPT" "$TUNFAIL_CONF" "$TUNFAIL_LOG" "$TUNFAIL_RUN"-* "$NETWORKD_DROPIN"
+  rm -f "$TUNFAIL_SCRIPT" "$TUNFAIL_CONF" "$TUNFAIL_LOG" "$TUNFAIL_RUN"-* "$NETWORKD_KEEP_CONF"
 }
 
 # ── Меню ──────────────────────────────────────────────────
@@ -19481,10 +21386,11 @@ tunnels_remove_all() {
   for n in $(exits_nodes); do systemctl disable --now "awg-quick@awg-exit-$n" &>/dev/null || true; done
   remove_unit awg-warp.service awg-usque.service awg-warp-healthcheck.timer awg-warp-healthcheck.service \
     "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" awg-xray-rugeo.timer awg-xray-rugeo.service \
-    "$T2S_UNIT" "$EXITS_UNIT" "$EXITS_HEALTH_TIMER" "$EXITS_HEALTH_UNIT" awg-dns-persist.service awg-dns-healthcheck.timer awg-dns-healthcheck.service
+    "$T2S_UNIT" "$EXITS_UNIT" "$EXITS_HEALTH_TIMER" "$EXITS_HEALTH_UNIT" awg-dns-persist.service awg-dns-healthcheck.timer awg-dns-healthcheck.service "$DNSMASQ_UNIT"
   cascade_uninstall quiet
   if [[ -f "$DNS_PROXY_STATE" ]]; then
     dns_rules_down
+    dnsmasq_down
     fw_saved_forget "$DNS_TAG"
     ufw_delete_matching "$DNS_TAG"
     systemctl disable --now dnscrypt-proxy.service dnscrypt-proxy.socket &>/dev/null || true
@@ -19589,6 +21495,8 @@ _uninstall_run() {  # del_* — из uninstall_all
   rm -f /usr/local/bin/awg-nat-apply.sh /etc/network/if-pre-up.d/iptables-nat
   info "Туннели..."
   tunnels_remove_all
+  turn_remove &>/dev/null || true
+  rm -f "$NETWORKD_KEEP_CONF"
   info "Модуль ядра и утилиты..."
   kfix_remove
   if command -v dkms &>/dev/null; then
@@ -19806,6 +21714,7 @@ do_status() {
   echo -e "  Xray      : $(_tun_state xray_is_up "$XRAY_CONF")"
   echo -e "  tun2socks : $(_tun_state t2s_is_up "$T2S_CONF")"
   echo -e "  Exit-ноды : $(_tun_state exits_is_up "$EXITS_DIR"/awg-exit-*.conf)"
+  echo -e "  TURN      : $(_turn_diag_line)"
   echo -e "  Каскад    : $(cascade_state_line)"
   echo -e "  DNS       : $(dns_state_line)"
   wgobf_installed && echo -e "  WG+обф.   : $(wgobf_running && echo -e "${G}● работает${N}" || echo -e "${R}○ не работает${N}")"
@@ -19848,13 +21757,25 @@ do_diag_menu() {
 # Ничего не меняет — только читает.
 DIAG_FWD="/proc/sys/net/ipv4/ip_forward"
 diag_route() {  # клиент адрес
-  local name="${1:-}" addr="${2:-}" row cip orig host ips=() ip kind dev note out mark tun xo eg lost
+  local name="${1:-}" addr="${2:-}" row cip orig="" host ips=() ip kind dev note out mark tun xo dom cif eg lost
   server_exists || { err "Сервер не создан"; return 1; }
   row=$(clients_tsv | awk -F'\t' -v n="$name" '$1 == (n "") {print; exit}')
-  [[ -n "$row" ]] || { err "Клиента $name нет"; return 1; }
-  # Через «|»: подряд идущие табы read схлопнул бы, и пустой срок сдвинул бы колонки
-  IFS='|' read -r _ _ cip _ orig _ <<< "${row//$'\t'/|}"
-  cip="${orig:-$cip}"; cip="${cip%%,*}"; cip="${cip%%/*}"; cip="${cip//[[:space:]]/}"
+  if [[ -n "$row" ]]; then
+    # Через «|»: подряд идущие табы read схлопнул бы, и пустой срок сдвинул бы колонки
+    IFS='|' read -r _ _ cip _ orig _ <<< "${row//$'\t'/|}"
+    cip="${orig:-$cip}"; cip="${cip%%,*}"; cip="${cip%%/*}"; cip="${cip//[[:space:]]/}"
+  else
+    # Клиент TURN (wgturn0/wdtt0/csqtt1) — не в awg0, резолвим по общему списку
+    cip=$(all_clients_name_ip | awk -F'|' -v n="$name" '$1 == (n "") {print $2; exit}')
+    [[ -n "$cip" ]] || { err "Клиента $name нет"; return 1; }
+  fi
+  # Интерфейс, с которого приходит трафик клиента (для маршрутного запроса): awg0 или TURN
+  cif="$AWG_IF"
+  case "$cip" in
+    10.97.*) cif="$TURN_WG_IF" ;;
+    10.66.66.*) cif="$TURN_WDTT_IF" ;;
+    10.66.67.*) cif="$TURN_CSQTT_IF" ;;
+  esac
   host="${addr//[[:space:]]/}"; host="${host,,}"
   host="${host#*://}"; host="${host%%/*}"; host="${host%%\?*}"
   [[ "$host" == *:* && "$host" != *:*:* ]] && host="${host%%:*}"
@@ -19870,7 +21791,7 @@ diag_route() {  # клиент адрес
   eg=$(egress_addr); lost=0
   if egress_lost; then lost=1; fi
   for ip in "${ips[@]}"; do
-    kind="" dev="" note="" mark=""
+    kind="" dev="" note="" mark="" dom=""
     if [[ -n "$orig" ]]; then
       kind=blocked note="клиент заблокирован (срок или лимит трафика) — его трафик не идёт никуда"
     elif vkblock_on && ipset test "$VKBLOCK_SET" "$ip" &>/dev/null; then
@@ -19879,9 +21800,13 @@ diag_route() {  # клиент адрес
       kind=drop note="сеть России — клиенту отказ («РФ мимо VPN»): её пускают мимо туннеля"
     else
       rudirect_on && ipset test "$RUDIRECT_SET" "$ip" &>/dev/null && mark="${RUDIRECT_MARK%%/*}"
+      # Домены direct.list, адреса которых наполняет dnsmasq (отдельный набор)
+      if [[ -z "$mark" ]] && rudirect_on && ipset test "$DNSMASQ_SET4" "$ip" &>/dev/null; then
+        mark="${RUDIRECT_MARK%%/*}"; dom=1
+      fi
       if ! ip link show "$AWG_IF" &>/dev/null; then
         kind=none note="awg0 не поднят — проверить маршрут нельзя"
-      elif ! out=$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" ${mark:+mark "$mark"} 2>&1); then
+      elif ! out=$(ip -4 route get "$ip" from "$cip" iif "$cif" ${mark:+mark "$mark"} 2>&1); then
         if [[ "$(cat "$DIAG_FWD" 2>/dev/null)" == 0 ]]; then
           kind=none note="пересылка пакетов на сервере выключена (ip_forward) — «Сервер → Починить»"
         elif (( lost )) && [[ "$out" == *"ermission denied"* || "$out" == *rohibit* ]]; then
@@ -19908,9 +21833,11 @@ diag_route() {  # клиент адрес
               && note+=" (балансировка: соединения делятся между нодами)" ;;
           *)
             if [[ -n "$mark" ]] && _rud_rpf_strict "$dev" \
-                 && [[ "$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" 2>/dev/null)" != *" dev $dev "* ]]; then
+                 && [[ "$(ip -4 route get "$ip" from "$cip" iif "$cif" 2>/dev/null)" != *" dev $dev "* ]]; then
               # Без метки клиент идёт в туннель: обратный путь — туда же, ответ на $dev отбросят
               kind=none note="сеть России, но ответы отбросит строгий rp_filter на $dev — «РФ напрямую → Починить»"
+            elif [[ -n "$mark" && -n "$dom" ]]; then
+              kind=rudirect note="напрямую с сервера — домен из «РФ напрямую» (dnsmasq)"
             elif [[ -n "$mark" ]] && rudirect_tg_on && _antiscan_covers <(_rud_tg_nets) "$ip"; then
               kind=rudirect note="напрямую с сервера — Telegram («Telegram напрямую»)"
             elif [[ -n "$mark" ]]; then kind=rudirect note="напрямую с сервера — сеть России («РФ напрямую»)"
@@ -20058,8 +21985,9 @@ main_menu() {
     echo -e "  ${M}8)${N} Обновление      ${D}— $(update_channel_label)${N}"
     echo -e "  ${C}9)${N} WG + обфускатор ${D}— $(wgobf_installed && echo "установлен" || echo "как Phobos")${N}"
     echo -e "  ${C}w)${N} Веб-панель      ${D}— $(web_installed && { web_active && echo "работает" || echo "остановлена"; } || echo "в браузере")${N}"
+    echo -e "  ${C}t)${N} TURN-транспорт  ${D}— $(if turn_active cac || turn_active srtp; then echo "включён"; else echo "VK-релеи"; fi)${N}"
     echo -e "  ${W}0)${N} Выход"
-    read_choice c "${C}  Выбор [0-9, w]: ${N}" 0 9 "" "w"
+    read_choice c "${C}  Выбор [0-9, w, t]: ${N}" 0 9 "" "w|t"
     case "$c" in
       1) do_server_menu ;;
       2) _need_server && { do_clients_menu || true; } ;;
@@ -20071,6 +21999,7 @@ main_menu() {
       8) do_update_menu ;;
       9) do_wgobf_menu ;;
       w) do_web_menu ;;
+      t) do_turn_menu ;;
       0) echo -e "\n  ${G}В путь!${N} ${D}t.me/awgToolza${N}\n"; return 0 ;;
     esac
   done
@@ -20614,7 +22543,7 @@ _api_diag() {
       # err пишет в stdout: при отказе он в rows — вернуть его в журнал
       if ! rows=$(diag_route "$2" "$3"); then printf '%s\n' "$rows"; return 1; fi
       { _kv client "$2"; _kv input "$3"
-        _kv ip "$(clients_name_ip | awk -F'|' -v n="$2" '$1 == (n "") {print $2; exit}')"
+        _kv ip "$(all_clients_name_ip | awk -F'|' -v n="$2" '$1 == (n "") {print $2; exit}')"
         printf '%s\n' "$rows" | _kvr rows ip kind dev note; } | api_obj ;;
     *) _api_usage "diag status|domains world|ru|sniff-list|sniff ИМЯ|dpi-hint|route КЛИЕНТ АДРЕС" ;;
   esac
@@ -20704,7 +22633,7 @@ _api_tunnels() {
         *) _api_usage "tunnels clients warp|xray"; return ;;
       esac
       # Списка ещё нет — туннель при включении возьмёт всех клиентов
-      clients_name_ip | while IFS='|' read -r name ip; do
+      all_clients_name_ip | while IFS='|' read -r name ip; do
         if [[ ! -f "$file" ]] || peers_has "$file" "$ip"; then on=1; else on=0; fi
         printf '%s\t%s\t%s\n' "$name" "$ip" "$on"
       done | api_rows name ip on:b ;;
@@ -21028,6 +22957,8 @@ _api_rudirect() {
         _kv packets:n "${p:-0}"; _kv bytes:n "${b:-0}"
         rudirect_list direct | _kvl direct
         rudirect_list tunnel | _kvl tunnel
+        _kv domains:n "$(_rud_domains | grep -c . || true)"
+        _kv dns_domains "$(dnsmasq_mode)"
         _kv xray_ru:b "$(_b xray_ru_on)"; _kv tg:b "$(_b rudirect_tg_on)"
         _kv abroad "$(rudirect_abroad || true)"; } | api_obj ;;
     on) rudirect_enable ;;
@@ -21345,6 +23276,178 @@ _api_web_access() {
   { _kv url "$(web_url)"; _kv user "$(web_conf_get WEB_USER)"; _kv password "${WEB_PASS_SHOWN:-}"; } | api_obj
 }
 
+_api_turn() {
+  local a="${1:-status}" p
+  shift || true
+  case "$a" in
+    ""|status)
+      { for p in $(turn_variants); do
+          _kv "${p}_installed:b" "$(_b test -x "$(_turn_bin "$p")")"
+          _kv "${p}_enabled:b" "$(_b turn_on "$p")"
+          _kv "${p}_active:b" "$(_b turn_active "$p")"
+          _kv "${p}_listening:b" "$(_b turn_listening "$p")"
+          _kv "${p}_port:n" "$(turn_port "$p")"
+          _kv "${p}_mode" "$(turn_mode "$p")"
+          _kv "${p}_type" "$(_turn_type_label "$p")"
+          _kv "${p}_bin" "$(_turn_bin "$p")"
+          _kv "${p}_date" "$(turn_bin_date "$p")"
+          _kv "${p}_target" "$(turn_target "$p")"
+          _kv "${p}_backend" "$(turn_backend "$p")"
+          _kv "${p}_label" "$(_turn_label "$p")"
+        done
+        _kv variants "$(turn_variants)"
+        _kv awg_port:n "$(server_port)"
+        _kv xray_port "$(turn_xray_port || true)"
+        _kv cac_vless_port "$(turn_get cac_vless_port)"
+        _kv public_ip "$(turn_public_ip)"
+        _kv detected_ip "$(public_ip_cached 2>/dev/null || true)"
+        _kv public_ip_manual:b "$([[ -n "$(turn_get public_ip)" ]] && echo 1 || echo 0)"
+        _kv wdtt_pass "$(turn_get wdtt_pass)"
+        _kv csqtt_pass "$(turn_get csqtt_pass)"
+        _kv unit_cac "$TURN_UNIT_CAC"; _kv unit_srtp "$TURN_UNIT_SRTP"; } | api_obj ;;
+    wg)
+      case "${1:-status}" in
+        ""|status)
+          { _kv installed:b "$(_b turn_wg_installed)"; _kv on:b "$(_b turn_wg_on)"; _kv up:b "$(_b turn_wg_if_up)"
+            _kv port:n "$(turn_wg_port)"; _kv iface "$TURN_WG_IF"; _kv address "$TURN_WG_ADDR"; _kv mtu:n "$(turn_wg_mtu)"; _kv pub "$(turn_get wg_pub)"
+            _kv clients:j "$(turn_wg_clients | py json-list)"
+            _kv rows:j "$(turn_wg_client_rows | py json-rows name addr pub handshake:n rx:n tx:n used:n limit:n expires:n speed:n slow:n blocked:n peer link_profile link_vk link link_auto wdtt_pass csqtt_pass exit entry)"; } | api_obj ;;
+        up) turn_wg_up "${2:-}" ;;
+        down) turn_wg_down ;;
+        port)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg port НОМЕР"; return; }
+          turn_wg_up "$2" ;;
+        add)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg add ИМЯ"; return; }
+          turn_wg_client_add "$2" ;;
+        del)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg del ИМЯ"; return; }
+          turn_wg_client_del "$2" ;;
+        rename)
+          [[ -n "${2:-}" && -n "${3:-}" ]] || { _api_usage "turn wg rename СТАРОЕ НОВОЕ"; return; }
+          turn_wg_client_rename "$2" "$3" ;;
+        list) turn_wg_clients | py json-list ;;
+        clients) turn_wg_client_rows | py json-rows name addr pub handshake:n rx:n tx:n used:n limit:n expires:n speed:n slow:n blocked:n peer link_profile link_vk link link_auto wdtt_pass csqtt_pass exit entry ;;
+        conf)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg conf ИМЯ"; return; }
+          local _ct
+          _ct=$(turn_wg_conf "$2") || return 1
+          { _kv name "$2"
+            _kv text:j "$(printf '%s' "$_ct" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')"; } | api_obj ;;
+        set)
+          [[ -n "${2:-}" && -n "${3:-}" ]] || { _api_usage "turn wg set ИМЯ expires|limit|slow|speed|peer|expires-clear|limit-clear|speed-clear [ЗНАЧЕНИЕ]"; return; }
+          turnwg_set "$2" "$3" "${4:-}" ;;
+        peer)
+          [[ -n "${2:-}" && -n "${3:-}" ]] || { _api_usage "turn wg peer ИМЯ КЛИЕНТ_AWG|-"; return; }
+          turnwg_set "$2" peer "$3" ;;
+        link)
+          [[ -n "${2:-}" && -n "${3:-}" && -n "${4:-}" ]] || { _api_usage "turn wg link srtp ИМЯ VK-ССЫЛКА"; return; }
+          turn_wg_link "$2" "$3" "$4" ;;
+        link-clear)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg link-clear ИМЯ"; return; }
+          turn_wg_link_clear "$2" ;;
+        link-refresh)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg link-refresh ИМЯ"; return; }
+          _twg_get "$2" LINK_VK | grep -q . || { err "Нет сохранённой VK-ссылки — сгенерируй заново"; return 1; }
+          turn_wg_relink_client "$2" || { err "Не удалось обновить ссылку"; return 1; }
+          ok "Ссылка-конфиг TURN-клиента $2 обновлена" ;;
+        link-auto)
+          [[ -n "${2:-}" && -n "${3:-}" ]] || { _api_usage "turn wg link-auto ИМЯ 0|1"; return; }
+          turn_wg_link_auto "$2" "$3" ;;
+        entry-check)
+          [[ -n "${2:-}" ]] || { _api_usage "turn wg entry-check ИМЯ"; return; }
+          turn_wg_entry_check "$2" ;;
+        remove) turn_wg_remove ;;
+        use)
+          local v
+          for v in cac srtp; do turn_set_backend "$v" "$(turn_wg_port)" || true; done ;;
+        *) _api_usage "turn wg status|up [порт]|down|port НОМЕР|add ИМЯ|del ИМЯ|rename СТАРОЕ НОВОЕ|list|clients|conf ИМЯ|set ИМЯ ПОЛЕ ЗНАЧЕНИЕ|peer ИМЯ КЛИЕНТ_AWG|-|link srtp ИМЯ VK-ССЫЛКА|link-clear ИМЯ|link-refresh ИМЯ|link-auto ИМЯ 0|1|use|remove" ;;
+      esac ;;
+    install) turn_install "${1:-srtp}" ;;
+    on) turn_up "${1:-srtp}" "${2:-}" ;;
+    off) turn_down "${1:-srtp}" ;;
+    restart) turn_restart "${1:-srtp}" ;;
+    port)
+      [[ -n "${1:-}" && -n "${2:-}" ]] || { _api_usage "turn port ВАРИАНТ НОМЕР"; return; }
+      turn_up "$1" "$2" ;;
+    backend)
+      _turn_is_variant "${1:-}" || { _api_usage "turn backend ВАРИАНТ ПОРТ|auto"; return; }
+      turn_set_backend "$1" "${2:-auto}" ;;
+    setip)
+      [[ -n "${1:-}" ]] || { _api_usage "turn setip IP|auto"; return; }
+      if [[ "$1" == auto ]]; then
+        { grep -v '^public_ip=' "$TURN_STATE" 2>/dev/null || true; } | write_file "$TURN_STATE" 600
+        ok "Публичный IP снова определяется автоматически"
+        turn_wg_relink_auto >/dev/null 2>&1 || true
+      else
+        valid_ip "$1" || { err "Нужен IPv4"; return 1; }
+        turn_set public_ip "$1"
+        ok "Публичный IP для клиентов: $1"
+        turn_wg_relink_auto >/dev/null 2>&1 || true
+      fi ;;
+    mode)
+      _turn_is_variant "${1:-}" || { _api_usage "turn mode ВАРИАНТ РЕЖИМ [порт]"; return; }
+      [[ " $(_turn_modes "$1") " == *" ${2:-} "* ]] || { err "Режимы $1: $(_turn_modes "$1")"; return 1; }
+      turn_mode_apply "$1" "$2" "${3:-}" ;;
+    link)
+      { [[ "${1:-}" == srtp ]] && [[ -n "${2:-}" && -n "${3:-}" ]]; } || { _api_usage "turn link srtp КЛИЕНТ VK-ССЫЛКА"; return; }
+      turn_link_ios "$1" "$2" "$3" ;;
+    setkey)
+      case "${1:-}" in
+        wdtt) [[ -n "${2:-}" ]] || { _api_usage "turn setkey wdtt ПАРОЛЬ"; return; }; turn_set wdtt_pass "$2"; ok "Пароль WDTT сохранён" ;;
+        csqtt) [[ -n "${2:-}" ]] || { _api_usage "turn setkey csqtt ПАРОЛЬ"; return; }; turn_set csqtt_pass "$2"; ok "Пароль csqtt сохранён" ;;
+        wdtt-clear) { grep -v '^wdtt_pass=' "$TURN_STATE" 2>/dev/null || true; } | write_file "$TURN_STATE" 600; ok "Пароль WDTT удалён" ;;
+        csqtt-clear) { grep -v '^csqtt_pass=' "$TURN_STATE" 2>/dev/null || true; } | write_file "$TURN_STATE" 600; ok "Пароль csqtt удалён" ;;
+        *) _api_usage "turn setkey wdtt|csqtt ПАРОЛЬ|wdtt-clear|csqtt-clear" ;;
+      esac
+      turn_wg_relink_auto >/dev/null 2>&1 || true ;;
+    migrate) turn_migrate ;;
+    users)
+      [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] || { _api_usage "turn users wdtt|csqtt"; return; }
+      { _kv rows:j "$(turn_user_list "$1" | py json-rows password name ip expires:n disabled:n down:n up:n sessions:n peer)"; } | api_obj ;;
+    user-add)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-add wdtt|csqtt ИМЯ [дней]"; return; }
+      local _up; _up=$(turn_user_add "$1" "$2" "${3:-0}") || return 1
+      { _kv name "$2"; _kv password "$_up"; } | api_obj ;;
+    user-del)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-del wdtt|csqtt ПАРОЛЬ"; return; }
+      turn_user_del "$1" "$2" ;;
+    user-toggle)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]] && [[ "${3:-}" == on || "${3:-}" == off ]]; } \
+        || { _api_usage "turn user-toggle wdtt|csqtt ПАРОЛЬ on|off"; return; }
+      turn_user_toggle "$1" "$2" "$3" ;;
+    user-extend)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" && -n "${3:-}" ]]; } || { _api_usage "turn user-extend wdtt|csqtt ПАРОЛЬ ДНЕЙ"; return; }
+      turn_user_extend "$1" "$2" "$3" ;;
+    user-reset)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-reset wdtt|csqtt ПАРОЛЬ"; return; }
+      turn_user_reset "$1" "$2" ;;
+    user-peer)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-peer wdtt|csqtt ПАРОЛЬ КЛИЕНТ_AWG|-"; return; }
+      turn_user_peer "$1" "$2" "${3:--}" ;;
+    user-expire)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-expire wdtt|csqtt ПАРОЛЬ ДНЕЙ|none"; return; }
+      turn_user_expire "$1" "$2" "${3:-none}" ;;
+    user-ios)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" && -n "${3:-}" ]]; } || { _api_usage "turn user-ios wdtt|csqtt ПАРОЛЬ VK-ССЫЛКА"; return; }
+      turn_link_user "$1" "$2" "$3" ;;
+    user-link)
+      { [[ "${1:-}" == wdtt || "${1:-}" == csqtt ]] && [[ -n "${2:-}" ]]; } || { _api_usage "turn user-link csqtt ПАРОЛЬ"; return; }
+      local _lk; _lk=$(turn_user_link "$1" "$2") || return 1
+      [[ -n "$_lk" ]] || { err "Ссылка не найдена"; return 1; }
+      { _kv link "$_lk"; } | api_obj ;;
+    stats)
+      _turn_is_variant "${1:-}" || { _api_usage "turn stats ВАРИАНТ"; return; }
+      turn_stats "$1" ;;
+    log)
+      _turn_is_variant "${1:-}" || { _api_usage "turn log ВАРИАНТ [строк]"; return; }
+      turn_log "$1" "${2:-40}" ;;
+    remove) turn_remove ;;
+    remove-variant) turn_remove_variant "${1:-}" ;;
+    *) _api_usage "turn status|install ВАРИАНТ|on ВАРИАНТ [порт]|off ВАРИАНТ|restart ВАРИАНТ|port ВАРИАНТ НОМЕР|backend ВАРИАНТ ПОРТ|auto|setip IP|auto|mode ВАРИАНТ РЕЖИМ [порт]|link srtp|wdtt|csqtt КЛИЕНТ VK-ССЫЛКА|setkey wdtt|csqtt ПАРОЛЬ|stats ВАРИАНТ|log ВАРИАНТ [строк]|remove" ;;
+  esac
+}
+
 _api_web() {
   local a="${1:-status}"
   shift || true
@@ -21549,11 +23652,13 @@ _api_log() {
     # Обфускатор — основной и службы профилей одним журналом
     wgobf) unit="$WGOBF_UNIT"; for u in $(wgobf_presets); do unit+=" $(_wgobf_preset_unit "$u")"; done ;;
     bot) unit="$BOT_UNIT" ;;             web) file="$WEB_LOG" ;;
+    turn-srtp) file="/var/log/awg2-turn-srtp.log" ;;
+    turn-wdtt) unit="$(_turn_unit wdtt)" ;; turn-csqtt) unit="$(_turn_unit csqtt)" ;;
     antiscan) file="$ANTISCAN_LOG" ;;   vkblock) file="$VKBLOCK_LOG" ;;
     rublock) file="$RUBLOCK_LOG" ;;
     rudirect) file="$RUDIRECT_LOG" ;;   tunfail) file="$TUNFAIL_LOG" ;;
     egress) file="$EGRESS_LOG" ;;
-    *) _api_usage "log manager|install|module|expire|cascade|warp-health|dns-health|usque|awg|warp|xray|xray-routing|tun2socks|exits|dns|wgobf|bot|web|antiscan|vkblock|rublock|rudirect|tunfail|egress [строк]"; return ;;
+    *) _api_usage "log manager|install|module|expire|cascade|warp-health|dns-health|usque|awg|warp|xray|xray-routing|tun2socks|exits|dns|wgobf|bot|web|antiscan|vkblock|rublock|rudirect|tunfail|turn-srtp|turn-wdtt|turn-csqtt|egress [строк]"; return ;;
   esac
   if [[ -n "$file" ]]; then
     [[ -f "$file" ]] || { info "Журнала $file нет"; return 0; }
@@ -21793,14 +23898,14 @@ _api_readonly() {
   case "$a $b $c" in
     "server params "|"server params check"|"bot proxy get"|"bot proxy check"|"bot proxy candidates"|"bot webapp get"|\
     "tunnels fail "|"tunnels fail list"|"backup key "|"backup key status"|"xray sub "|"xray sub status"|\
-    "xray observatory "|"xray observatory get") return 0 ;;
+    "xray observatory "|"xray observatory get"|"turn wg link ") return 0 ;;
   esac
   case "$a $b" in
     "server info"|"module report"|"module tags"|"module check"|"module backups"|"clients "|"clients list"|\
     "client conf"|"traffic daily"|"traffic now"|"backup list"|"backup inspect"|"backup pack"|"tunnels "|"tunnels status"|\
     "tunnels clients"|"warp status"|"warp probe"|"warp countries"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
     "cascade diag"|"dns status"|"wgobf status"|"wgobf clients"|"wgobf presets"|"update status"|"update check"|"update changelog"|\
-    "bot status"|"cert "|"cert status"|"cert find"|"web status"|"antiscan status"|"amnezia "|"amnezia status"|\
+    "bot status"|"cert "|"cert status"|"cert find"|"web status"|"turn "|"turn status"|"turn stats"|"turn log"|"turn link"|"turn wg status"|"turn wg list"|"turn wg clients"|"antiscan status"|"amnezia "|"amnezia status"|\
     "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"egress "|"egress status"|"egress probe"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;
   esac
   return 1
@@ -21861,6 +23966,7 @@ api_dispatch() {
     bot) _api_bot "$@" ;;
     cert) _api_cert "$@" ;;
     web) _api_web "$@" ;;
+    turn) _api_turn "$@" ;;
     antiscan) _api_antiscan "$@" ;;
     vkblock) _api_vkblock "$@" ;;
     rublock) _api_rublock "$@" ;;
@@ -21875,7 +23981,7 @@ api_dispatch() {
     profile) _api_profile "$@" ;;
     help)
       echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
-      echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock egress rudirect amnezia country uninstall log job version"
+      echo "         exits cascade entry dns wgobf turn update bot cert web antiscan vkblock rublock smtpblock egress rudirect amnezia country uninstall log job version"
       echo "Подсказка по разделу: awg2 api РАЗДЕЛ" ;;
     *) err "Неизвестная команда: $cmd — awg2 api help"; return 2 ;;
   esac
@@ -22047,6 +24153,9 @@ main() {
   base_deps
   helpers_refresh || true
   expire_watchdog || true
+  dnsmasq_ensure || true   # после обновления/перезагрузки: режим включён, а службы нет
+  networkd_keep_rules || true   # networkd не должен снимать наши правила и маршруты
+  turn_migrate || true     # разовая миграция TURN: клиент — только srtp, без паролей wdtt/csqtt
 
   case "${1:-}" in
     --status) do_status; exit 0 ;;
@@ -28847,5 +30956,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=9678afc7e0dc56cc
+_BUILD_SUM=672ee724b8fd7327
 main "$@"

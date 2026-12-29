@@ -296,7 +296,7 @@ xray_main_set() {  # тег
 xray_client_out() {  # имя тег|default
   local name="$1" tag="$2" ip old new
   xray_installed || { err "Xray не установлен"; return 1; }
-  ip=$(clients_name_ip | awk -F'|' -v n="$name" '$1 == (n "") {print $2; exit}')
+  ip=$(all_clients_name_ip | awk -F'|' -v n="$name" '$1 == (n "") {print $2; exit}')
   [[ -n "$ip" ]] || { err "Клиента $name нет"; return 1; }
   if [[ "$tag" != default ]]; then
     xray_tags | grep -qxF "$tag" || { err "Выхода $tag нет"; return 1; }
@@ -330,7 +330,7 @@ xray_client_outs() {
   while IFS='|' read -r name ip; do
     line=$(grep -E "^${ip//./\\.}\|" "$XRAY_PEERS" | head -1)
     [[ -n "$line" ]] && echo "$name|$ip|${line#*|}"
-  done < <(clients_name_ip)
+  done < <(all_clients_name_ip)
   return 0
 }
 
@@ -1653,7 +1653,7 @@ xray_status() {
     echo -e "  ${D}  ${XRAY_CHECK_HINT^}${N}"
   elif ip link show "$XRAY_IF" &>/dev/null; then
     echo -e "  Туннель   : ${G}● включён${N} ${D}($(xray_state_get tun_mode))${N}"
-    n=$(grep -c . "$XRAY_PEERS" 2>/dev/null || true); total=$(clients_name_ip | wc -l)
+    n=$(grep -c . "$XRAY_PEERS" 2>/dev/null || true); total=$(all_clients_name_ip | wc -l)
     echo -e "  Клиентов  : ${W}${n:-0}${N} из $total через Xray"
   elif [[ -f "$XRAY_STATE" ]]; then
     echo -e "  Туннель   : ${R}▲ включён, но не запущен${N} — «Перезапустить»; не поднимется — «Диагностика»"

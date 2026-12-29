@@ -136,6 +136,7 @@ do_install() {
   elif [[ -z "${INSTALL_NEXT:-}" ]]; then   # из переноса Amnezia — сводка идёт сразу следом
     info "Следующий шаг: Сервер → Создать сервер"
   fi
+  networkd_keep_rules || true
 }
 
 # ── Запуск awg0 с разбором ошибки ─────────────────────────
@@ -725,6 +726,19 @@ _repair_firewall() {
       open) on=1; ok "UFW: порт $what $p/udp открыт" ;;
       closed) on=1; _issue "UFW включён, а порт $what $p/udp закрыт"
               ufw_allow "$p/udp" "$tag" && _fixed "UFW: открыт $p/udp" ;;
+    esac
+  done
+  # TURN-транспорты: порт открывается при включении варианта (turn up); UFW могли
+  # включить позже, а профиль остаться включённым — проверим и откроем.
+  local tv tport
+  for tv in $(turn_variants); do
+    turn_on "$tv" || continue
+    tport=$(turn_port "$tv")
+    st=$(ufw_port_state "$tport/udp")
+    case "$st" in
+      open) on=1; ok "UFW: порт TURN $tv $tport/udp открыт" ;;
+      closed) on=1; _issue "UFW включён, а порт TURN $tv $tport/udp закрыт"
+              ufw_allow "$tport/udp" "$TURN_TAG" && _fixed "UFW: открыт $tport/udp (TURN $tv)" ;;
     esac
   done
   if (( on )) && grep -q '^DEFAULT_FORWARD_POLICY="DROP"' "$UFW_DEFAULTS" 2>/dev/null; then

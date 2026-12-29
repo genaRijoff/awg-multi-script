@@ -40,6 +40,8 @@ MONITOR_TAG = "#ping"
 # Заметка и #ping клиента WG + обфускатора — под ключом «wgobf:имя»: имена у
 # него свои и могут совпадать с клиентами AWG
 WGOBF = "wgobf:"
+# Заметка и #ping TURN-клиента обычного WG — под ключом «turnwg:имя»
+TURNWG = "turnwg:"
 NOTE_MAX = 200
 
 

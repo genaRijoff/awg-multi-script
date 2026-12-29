@@ -136,7 +136,7 @@ _exits_peer_want() {  # строка «живые ноды через пробе
 # Правила клиентов — по спискам и режиму: недостающие добавить, лишние снять.
 # Маршруты персональных таблиц ставит _exits_peer_want раньше правил.
 _exits_rules_apply() {  # живые ноды...
-  local line net want="" t
+  local line net want="" t tn
   # Клиенты WG + обфускатора — своим списком, при любом режиме клиентов AWG
   if [[ -f "$EXITS_PEERS.wgobf" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do want+="$(_exits_peer_want "$line" "$*")"$'\n'; done < "$EXITS_PEERS.wgobf"
@@ -145,9 +145,13 @@ _exits_rules_apply() {  # живые ноды...
     if [[ -f "$EXITS_PEERS" ]]; then
       while IFS= read -r line || [[ -n "$line" ]]; do want+="$(_exits_peer_want "$line" "$*")"$'\n'; done < "$EXITS_PEERS"
     fi
+    # TURN (wdtt/csqtt) — без per-client выбора: держим их на общем выходе
+    for tn in "$TURN_WDTT_NET" "$TURN_CSQTT_NET"; do want+="$tn $EXITS_TABLE"$'\n'; done
   else
     net=$(server_net) || return 1
     want+="$net $EXITS_TABLE"$'\n'
+    # TURN-клиенты (wgturn0/wdtt0/csqtt1) — тем же общим выходом, что и awg0
+    for tn in $(turn_client_nets); do want+="$tn $EXITS_TABLE"$'\n'; done
   fi
   # shellcheck disable=SC2046  # номера таблиц — по словам
   rt_rules_sync "$EXITS_TABLE" "$EXITS_TABLE" $(seq "$EXITS_TABLE_BASE" "$EXITS_TABLE_MAX") <<< "$want"
@@ -629,7 +633,7 @@ exits_list() {  # [fast] — без проверки выхода в интер�
     fi
   done
   if exits_is_up; then
-    sample=$(clients_name_ip | head -1 | cut -d'|' -f2)
+    sample=$(all_clients_name_ip | head -1 | cut -d'|' -f2)
     [[ -n "$sample" ]] && echo -e "  ${D}Маршрут клиента $sample: $(ip route get 1.1.1.1 from "$sample" iif "$AWG_IF" 2>/dev/null | head -1)${N}"
   fi
 }
@@ -733,10 +737,10 @@ exits_client() {
     fi
     exits_state_set mode peers
     exits_reapply
-    ok "Через exit-ноды: $(grep -c . "$EXITS_PEERS" || true) из $(clients_name_ip | grep -c . || true)"
+    ok "Через exit-ноды: $(grep -c . "$EXITS_PEERS" || true) из $(all_clients_name_ip | grep -c . || true)"
     return 0
   fi
-  ip=$(clients_name_ip | awk -F'|' -v n="$1" '$1 == (n "") {print $2; exit}')
+  ip=$(all_clients_name_ip | awk -F'|' -v n="$1" '$1 == (n "") {print $2; exit}')
   [[ -n "$ip" ]] || { err "Клиента $1 нет"; return 1; }
   # Из «все клиенты» в «выбранные»: список — все клиенты (свои ноды остаются),
   # а не то, что лежало в файле. После «никто» или сброса сервера он пуст, и
@@ -830,7 +834,7 @@ exits_peers_menu() {
   fi
   while true; do
     peers_sync "$EXITS_PEERS"
-    mapfile -t rows < <(clients_name_ip)
+    mapfile -t rows < <(all_clients_name_ip)
     (( ${#rows[@]} )) || { warn "Клиентов нет"; return 0; }
     echo ""
     hdr "Клиенты через exit-ноды"

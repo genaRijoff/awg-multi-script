@@ -34,6 +34,27 @@ valid_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 )); }
 # Остальные ниже 1024 — системные: 53 перехватывает DNS Тулзы, 123 — NTP и т.п.
 awg_port_ok() { valid_port "$1" && (( $1 >= 1024 || $1 == 443 )); }
 
+# systemd-networkd при переконфигурации сети удаляет «чужие» правила и
+# маршруты — вместе с таблицами туннелей и правилом «РФ напрямую». Просим его
+# этого не делать (drop-in). Применяется после restart networkd; пишем только
+# когда networkd активен и содержимое отличается, чтобы не дёргать сеть зря.
+networkd_keep_rules() {
+  local want cur
+  command -v networkctl &>/dev/null || return 0
+  systemctl is-active --quiet systemd-networkd 2>/dev/null || return 0
+  want='# AWG Toolza: не удалять чужие правила и маршруты (таблицы туннелей)
+[Network]
+ManageForeignRoutingPolicyRules=no
+ManageForeignRoutes=no'
+  cur=$(cat "$NETWORKD_KEEP_CONF" 2>/dev/null || true)
+  [[ "$cur" == "$want" ]] && return 0
+  mkdir -p "${NETWORKD_KEEP_CONF%/*}"
+  printf '%s\n' "$want" | write_file "$NETWORKD_KEEP_CONF" 644 || return 1
+  systemctl restart systemd-networkd &>/dev/null || true
+  log_info "systemd-networkd: сторонние правила и маршруты не удаляются"
+  return 0
+}
+
 # Имя хоста (не IP): метки из букв, цифр и дефисов, минимум одна точка.
 valid_domain() {
   local d="$1"

@@ -5,11 +5,11 @@
 #
 # Как устроено: набор ipset сетей РФ плюс свои адреса «всегда напрямую»,
 # минус «всегда через туннель» (записи nomatch). Пакеты клиентов (awg0,
-# wgobf0) к этим сетям помечаются в mangle PREROUTING, а правило ip rule
-# с приоритетом 90 — раньше правил туннелей (100-249) — отправляет помеченные
-# в main: туда же, куда идут клиенты без туннеля. Свой трафик сервера и
-# пакеты к его адресам не трогаются. У Xray своё «РФ напрямую» (по доменам и
-# geoip) — оно работает вместе с этим.
+# wgobf0 и TURN-транспорты: wgturn0/wdtt0/csqtt1) к этим сетям помечаются в
+# mangle PREROUTING, а правило ip rule с приоритетом 90 — раньше правил
+# туннелей (100-249) — отправляет помеченные в main: туда же, куда идут
+# клиенты без туннеля. Свой трафик сервера и пакеты к его адресам не
+# трогаются. У Xray своё «РФ напрямую» (по доменам и geoip) — работает вместе.
 #
 # Список — ipverse/rir-ip (по данным RIPE), запасной — ipdeny. Проверка — как
 # у антисканера, плюс границы под Россию (RUDIRECT_MIN и др.): не прошёл —
@@ -85,6 +85,28 @@ _rud_fetch() {
 # разрешаются в адреса при каждом применении — таймер перечитывает их раз в час.
 _rud_user_file() { echo "$RUDIRECT_USER/$1.list"; }   # direct|tunnel
 
+# Домены direct.list: без подсетей, комментариев и пустых строк
+_rud_domains() {
+  local f line
+  f=$(_rud_user_file direct)
+  [[ -s "$f" ]] || return 0
+  while IFS= read -r line; do
+    line="${line%%#*}"; line="${line//[[:space:]]/}"
+    [[ "$line" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] && echo "$line"
+  done < "$f" | sort -u
+}
+
+# Хосты для серверного резолва: сам домен и www (частый поддомен). Остальные
+# поддомены ловит dnsmasq, пока включён шифрованный DNS; без него — только эти.
+_rud_dom_hosts() {
+  local d
+  while IFS= read -r d; do
+    [[ -n "$d" ]] || continue
+    echo "$d"
+    [[ "$d" == www.* ]] || echo "www.$d"
+  done < <(_rud_domains)
+}
+
 # DNS не ответил (сбой, служба на загрузке стартует раньше сети) — берутся
 # адреса с прошлого раза: иначе сайт из «через туннель» уходил бы напрямую.
 _rud_user_cidrs() {  # direct|tunnel → подсети
@@ -108,6 +130,55 @@ _rud_has_domains() { grep -hvE '^[[:space:]]*(#|$)|^[[:space:]]*[0-9./]+[[:space
 _rud_rule() {  # интерфейс → RUDIRECT_RULE
   RUDIRECT_RULE=(-i "$1" -m set --match-set "$RUDIRECT_SET" dst -m addrtype ! --dst-type LOCAL
                  -m comment --comment "$RUDIRECT_TAG" -j MARK --set-xmark "$RUDIRECT_MARK")
+}
+
+# Домены direct.list, адреса которых наполняет dnsmasq: отдельный набор и
+# правило. Набор создаёт dnsmasq_up — пока его нет, правило не ставим
+# (iptables не примет ссылку на несуществующий набор).
+_rud_dom_set_on() { ipset list -n "$DNSMASQ_SET4" &>/dev/null; }
+_rud_rule_dom() {  # интерфейс → RUDIRECT_RULE_DOM
+  RUDIRECT_RULE_DOM=(-i "$1" -m set --match-set "$DNSMASQ_SET4" dst -m addrtype ! --dst-type LOCAL
+                     -m comment --comment "$RUDIRECT_TAG" -j MARK --set-xmark "$RUDIRECT_MARK")
+}
+
+# ipset не переживает перезагрузку: набор доменов создаёт dnsmasq_up, но при
+# загрузке rudirect применяется раньше — создаём сами, чтобы правило встало
+# сразу, а не после первого часового heal. Набор нужен и без шифрованного DNS:
+# его наполняет таймер `domains` резолвом direct.list.
+_rud_dom_prepare() {
+  [[ "$(_rud_get ON)" == 1 ]] || return 0
+  # Нет доменов — набор и правило не нужны (подсети идут в основной набор)
+  [[ -n "$(_rud_domains)" ]] || return 0
+  command -v ipset &>/dev/null || return 1
+  ipset create "$DNSMASQ_SET4" hash:ip family inet timeout "$DNSMASQ_TTL" -exist 2>/dev/null
+}
+
+# Резолв direct.list на сервере и наполнение набора: домены работают «РФ
+# напрямую» и без перехвата DNS (когда dnsmasq не поднят). Адреса с TTL —
+# снятые из списка домены перестают быть «напрямую» сами.
+_rud_dom_resolve() {
+  local d ip v
+  [[ "$(_rud_get ON)" == 1 ]] || return 0
+  mkdir -p "$RUDIRECT_DIR" && chmod 700 "$RUDIRECT_DIR" 2>/dev/null
+  touch "$RUDIRECT_DIR/domains"    # отметка для rudirect_watchdog
+  _rud_dom_prepare || return 1
+  while IFS= read -r d; do
+    [[ -n "$d" ]] || continue
+    while IFS= read -r ip; do
+      v=$(_antiscan_parse 4 <<< "$ip") || continue
+      [[ -n "$v" ]] || continue
+      ipset add "$DNSMASQ_SET4" "${v%/32}" -exist 2>/dev/null || true
+    done < <(getent ahostsv4 "$d" 2>/dev/null | awk '{print $1}' | sort -u | head -8)
+  done < <(_rud_dom_hosts)
+  # Набор мог пропасть вместе с правилом — вернуть правило, если его нет
+  rudirect_rules_ok || _rud_rules_up
+  return 0
+}
+
+# Снять все копии правила (повтор — пока -D находит совпадение)
+_rud_del_rule() {
+  local guard=0
+  while (( guard++ < 32 )) && iptables -t mangle -D PREROUTING "$@" 2>/dev/null; do :; done
 }
 
 # Без «ip rule show | grep -q»: grep выходит на первой строке, ip получает
@@ -138,9 +209,15 @@ _rud_rpf_ok() {
 }
 
 _rud_rpf_loose() {
-  local dev
+  local dev cur
   for dev in $(_rud_uplinks); do
     _rud_rpf_strict "$dev" || continue
+    # Запоминаем прежнее значение (только при первом переводе), чтобы вернуть при выключении
+    cur=$(cat "$RUDIRECT_RPF/$dev/rp_filter" 2>/dev/null) || cur=""
+    if [[ -n "$cur" ]] && ! grep -q "^$dev=" "$RUDIRECT_RPFSAVE" 2>/dev/null; then
+      mkdir -p "$(dirname "$RUDIRECT_RPFSAVE")"
+      echo "$dev=$cur" >> "$RUDIRECT_RPFSAVE"
+    fi
     if echo 2 > "$RUDIRECT_RPF/$dev/rp_filter" 2>/dev/null; then
       _rud_log "rp_filter на $dev: строгий → мягкий (иначе ответы сайтов РФ отбрасываются)"
     else
@@ -151,37 +228,61 @@ _rud_rpf_loose() {
   return 0
 }
 
+# Интерфейсы клиентов, к которым применяется «РФ напрямую»: awg0, обфускатор и
+# TURN-транспорты (wgturn0 — srtp; wdtt0 — WDTT; csqtt1 — csqtt). TURN-интерфейсы
+# создают их серверы, поэтому для постановки берём только существующие, а для
+# снятия — весь известный список (чтобы не осталось правил после падения сервера).
+_rud_devs() {
+  local dev
+  printf '%s %s' "$AWG_IF" "$WGOBF_IF"
+  for dev in "$TURN_WG_IF" "$TURN_WDTT_IF" "$TURN_CSQTT_IF"; do
+    [[ -n "$dev" ]] && ip link show "$dev" &>/dev/null && printf ' %s' "$dev"
+  done
+}
+_rud_devs_all() { printf '%s %s %s %s %s' "$AWG_IF" "$WGOBF_IF" "$TURN_WG_IF" "$TURN_WDTT_IF" "$TURN_CSQTT_IF"; }
+
 _rud_rules_up() {
   local dev
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
+  _rud_dom_prepare || true
+  # Порядок A2: сначала правило маршрутизации (и мягкий rp_filter), потом метка —
+  # помеченный пакет уже должен иметь куда идти
+  _rud_ip_rule_on || ip rule add fwmark "$RUDIRECT_MARK" lookup main priority "$RUDIRECT_PRIO" || return 1
+  _rud_rpf_loose || return 1
+  for dev in $(_rud_devs); do
     _rud_rule "$dev"
     iptables -t mangle -C PREROUTING "${RUDIRECT_RULE[@]}" 2>/dev/null \
       || iptables -t mangle -I PREROUTING 1 "${RUDIRECT_RULE[@]}" || return 1
+    if _rud_dom_set_on; then
+      _rud_rule_dom "$dev"
+      iptables -t mangle -C PREROUTING "${RUDIRECT_RULE_DOM[@]}" 2>/dev/null \
+        || iptables -t mangle -I PREROUTING 1 "${RUDIRECT_RULE_DOM[@]}" || return 1
+    fi
   done
-  _rud_ip_rule_on || ip rule add fwmark "$RUDIRECT_MARK" lookup main priority "$RUDIRECT_PRIO" || return 1
-  _rud_rpf_loose || return 1
   ip route flush cache 2>/dev/null || true
 }
 
 _rud_rules_down() {
-  local dev guard
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
-    _rud_rule "$dev"; guard=0
-    while (( guard++ < 32 )) && iptables -t mangle -D PREROUTING "${RUDIRECT_RULE[@]}" 2>/dev/null; do :; done
+  local dev guard=0
+  for dev in $(_rud_devs_all); do
+    _rud_rule "$dev"; _rud_del_rule "${RUDIRECT_RULE[@]}"
+    _rud_rule_dom "$dev"; _rud_del_rule "${RUDIRECT_RULE_DOM[@]}"
   done
-  guard=0
   while (( guard++ < 32 )) && ip rule del fwmark "$RUDIRECT_MARK" lookup main priority "$RUDIRECT_PRIO" 2>/dev/null; do :; done
   return 0
 }
 
-# Правила на месте: набор, метки для awg0 и wgobf0, правило маршрутизации
-# и не строгий rp_filter на аплинке
+# Правила на месте: набор, метки для awg0/wgobf0 и TURN-интерфейсов, правило
+# маршрутизации и не строгий rp_filter на аплинке
 rudirect_rules_ok() {
   local dev
   ipset list -n "$RUDIRECT_SET" &>/dev/null || return 1
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
+  for dev in $(_rud_devs); do
     _rud_rule "$dev"
     iptables -t mangle -C PREROUTING "${RUDIRECT_RULE[@]}" 2>/dev/null || return 1
+    if _rud_dom_set_on; then
+      _rud_rule_dom "$dev"
+      iptables -t mangle -C PREROUTING "${RUDIRECT_RULE_DOM[@]}" 2>/dev/null || return 1
+    fi
   done
   _rud_ip_rule_on && _rud_rpf_ok
 }
@@ -217,10 +318,19 @@ _rud_apply() {
 }
 
 rudirect_down() {
-  local s
+  local s dev val
   _rud_rules_down
+  # Возвращаем rp_filter, который переводили в мягкий (только свои изменения)
+  if [[ -s "$RUDIRECT_RPFSAVE" ]]; then
+    while IFS='=' read -r dev val; do
+      [[ -n "$dev" && -n "$val" ]] && echo "$val" > "$RUDIRECT_RPF/$dev/rp_filter" 2>/dev/null
+    done < "$RUDIRECT_RPFSAVE"
+    _rud_log "rp_filter возвращён на прежние значения: $(tr '\n' ' ' < "$RUDIRECT_RPFSAVE")"
+    rm -f "$RUDIRECT_RPFSAVE"
+  fi
   command -v ipset &>/dev/null || return 0
-  for s in "$RUDIRECT_SET" "$RUDIRECT_SET-new"; do ipset destroy "$s" 2>/dev/null || true; done
+  # Основной набор и набор доменов (владелец — режим, не dnsmasq): правила уже сняты
+  for s in "$RUDIRECT_SET" "$RUDIRECT_SET-new" "$DNSMASQ_SET4"; do ipset destroy "$s" 2>/dev/null || true; done
   ip route flush cache 2>/dev/null || true
   return 0
 }
@@ -238,6 +348,7 @@ rudirect_run() {
   case "$mode" in
     update) _rud_fetch || true; _rud_apply || rc=$? ;;
     apply) _rud_apply || rc=$? ;;
+    domains) _rud_dom_resolve || rc=$? ;;
     heal)
       touch "$RUDIRECT_DIR/heal"
       upd=$(_rud_get UPDATED)
@@ -250,7 +361,7 @@ rudirect_run() {
       elif _rud_has_domains; then
         _rud_apply || rc=$?           # адреса доменов из своих списков меняются
       fi ;;
-    *) echo "использование: ${0##*/} apply|update|heal|off" >&2; return 2 ;;
+    *) echo "использование: ${0##*/} apply|update|domains|heal|off" >&2; return 2 ;;
   esac
   return "$rc"
 }
@@ -259,11 +370,12 @@ rudirect_run() {
 _rudirect_emit() {
   emit_script "$RUDIRECT_SCRIPT" 'rudirect_run "$@"' \
     RUDIRECT_DIR RUDIRECT_CONF RUDIRECT_USER RUDIRECT_LOG RUDIRECT_SET RUDIRECT_TAG RUDIRECT_MARK RUDIRECT_PRIO \
-    RUDIRECT_SRCS RUDIRECT_MIN RUDIRECT_MINADDR RUDIRECT_MAX4 RUDIRECT_RPF RUDIRECT_TG_NETS AWG_IF WGOBF_IF OWN_IFACES \
+    RUDIRECT_SRCS RUDIRECT_MIN RUDIRECT_MINADDR RUDIRECT_MAX4 RUDIRECT_RPF RUDIRECT_RPFSAVE RUDIRECT_TG_NETS \
+    DNSMASQ_SET4 DNSMASQ_TTL AWG_IF WGOBF_IF OWN_IFACES TURN_WG_IF TURN_WDTT_IF TURN_CSQTT_IF \
     write_file _rud_get _rud_set _rud_log _rud_fail _antiscan_parse _antiscan_span _antiscan_load _antiscan_inside rudirect_tg_on _rud_tg_nets \
-    _rud_fetch _rud_user_file _rud_user_cidrs _rud_has_domains _rud_rule _rud_ip_rule_on _rud_uplinks \
-    _rud_rpf_strict _rud_rpf_ok _rud_rpf_loose _rud_rules_up \
-    _rud_rules_down rudirect_rules_ok _rud_apply rudirect_down rudirect_run || return 1
+    _rud_fetch _rud_user_file _rud_domains _rud_dom_hosts _rud_user_cidrs _rud_has_domains _rud_rule _rud_ip_rule_on _rud_uplinks \
+    _rud_rpf_strict _rud_rpf_ok _rud_rpf_loose _rud_rules_up _rud_dom_set_on _rud_rule_dom _rud_dom_prepare _rud_dom_resolve _rud_del_rule \
+    _rud_devs _rud_devs_all _rud_rules_down rudirect_rules_ok _rud_apply rudirect_down rudirect_run || return 1
   write_unit "$RUDIRECT_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — РФ напрямую: клиенты в туннеле ходят к сетям России мимо него
@@ -284,8 +396,8 @@ WantedBy=multi-user.target
 EOF
   write_unit "${RUDIRECT_TIMER%.timer}.service" <<EOF
 [Unit]
-Description=AWG Toolza — РФ напрямую: правила на месте, домены раз в час, список раз в сутки
-After=network-online.target
+Description=AWG Toolza — РФ напрямую: правила на месте, список раз в сутки
+After=network-online.target dnscrypt-proxy.service
 Wants=network-online.target
 
 [Service]
@@ -304,11 +416,40 @@ RandomizedDelaySec=300
 [Install]
 WantedBy=timers.target
 EOF
+  # Домены direct.list — на сервере раз в 10 минут: работает и без перехвата
+  # DNS, когда dnsmasq не поднят
+  write_unit "${RUDIRECT_TIMER%.timer}-domains.service" <<EOF
+[Unit]
+Description=AWG Toolza — РФ напрямую: домены direct.list в ipset
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$RUDIRECT_SCRIPT domains
+EOF
+  write_unit "${RUDIRECT_TIMER%.timer}-domains.timer" <<'EOF'
+[Unit]
+Description=AWG Toolza — РФ напрямую: резолв доменов раз в 10 минут
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=600
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# Все юниты режима — снять одним списком (служба, часовой таймер, таймер доменов)
+rudirect_units() {
+  echo "$RUDIRECT_UNIT" "$RUDIRECT_TIMER" "${RUDIRECT_TIMER%.timer}.service" \
+       "${RUDIRECT_TIMER%.timer}-domains.timer" "${RUDIRECT_TIMER%.timer}-domains.service"
 }
 
 rudirect_enable() {
-  local rc=0 cc
-  server_exists || { err "Сервер не создан"; return 1; }
+  local rc=0 cc  server_exists || { err "Сервер не создан"; return 1; }
   if rublock_on; then
     err "Включено «РФ мимо VPN» — это противоположный режим: там клиентам отказано в сетях России. Сначала выключи его (Сервер → РФ мимо VPN)"
     return 1
@@ -316,11 +457,25 @@ rudirect_enable() {
   need_cmds ipset:ipset flock:util-linux || return 1
   _rud_set ON 1
   _rudirect_emit || { _rud_set ON 0; err "Не удалось записать службу"; return 1; }
+  # Домены direct.list наполняет dnsmasq — поднимаем его до переключения DNAT
+  if dns_installed && ! dnsmasq_can_ipset; then
+    warn "dnsmasq без поддержки ipset — домены будут только серверным резолвом (таймер)"
+  fi
+  if dnsmasq_wanted; then
+    if ! { need_cmds dnsmasq:dnsmasq-base && dnsmasq_up; }; then
+      _rud_set ON 0
+      "$RUDIRECT_SCRIPT" off &>/dev/null || true
+      dnsmasq_down
+      err "dnsmasq не поднялся ($DNSMASQ_UNIT) — «РФ напрямую» не включено, DNS клиентов не тронут"
+      return 1
+    fi
+  fi
   info "Скачиваю и проверяю список сетей России..."
   "$RUDIRECT_SCRIPT" update || rc=$?
   if (( rc )); then
     _rud_set ON 0
     "$RUDIRECT_SCRIPT" off &>/dev/null || true
+    dnsmasq_down 2>/dev/null || true
     case $rc in
       3) err "Список сетей России не получен: $(_rud_get ERROR)" ;;
       75) err "Занято другой операцией — повтори через минуту" ;;
@@ -331,6 +486,9 @@ rudirect_enable() {
   systemctl enable "$RUDIRECT_UNIT" &>/dev/null || true
   systemctl enable --now "$RUDIRECT_TIMER" &>/dev/null || true
   networkd_keep_rules
+  systemctl enable --now "${RUDIRECT_TIMER%.timer}-domains.timer" &>/dev/null || true
+  # Клиентский DNS теперь идёт через dnsmasq: переставляем DNAT с dnscrypt
+  if dns_installed; then dns_rules_down; dns_rules_up; fi
   log_info "РФ напрямую: включено"
   ok "РФ напрямую включено: $(rudirect_summary)"
   cc=$(rudirect_abroad) && warn "$(_rud_abroad_text "$cc")"
@@ -341,7 +499,9 @@ rudirect_enable() {
 rudirect_disable() {
   local held=0
   _rud_set ON 0
-  remove_unit "$RUDIRECT_TIMER" "${RUDIRECT_TIMER%.timer}.service" "$RUDIRECT_UNIT"
+  # Сначала вернуть DNS клиентов прямо в dnscrypt, затем погасить dnsmasq
+  if dns_installed; then dns_rules_down; dns_rules_up; fi
+  remove_unit $(rudirect_units)
   mkdir -p "$RUDIRECT_DIR" && chmod 700 "$RUDIRECT_DIR"
   exec 9>"$RUDIRECT_DIR/.lock"
   flock -w 20 9 && held=1
@@ -349,6 +509,7 @@ rudirect_disable() {
   fw_saved_forget "$RUDIRECT_TAG"
   (( held )) || _rud_log "выключение: замок занят дольше 20 с — снято без него"
   exec 9>&-
+  if dns_installed; then dnsmasq_down; fi
   _rud_log "выключено"
   log_info "РФ напрямую: выключено"
   ok "РФ напрямую выключено: клиенты в туннеле снова идут через него ко всем сайтам"
@@ -357,6 +518,7 @@ rudirect_disable() {
 rudirect_update() {
   rudirect_on || { err "РФ напрямую — выключено"; return 1; }
   _rudirect_emit || return 1
+  dnsmasq_refresh || true
   "$RUDIRECT_SCRIPT" update || { err "Не удалось применить список — журнал «РФ напрямую»"; return 1; }
   if [[ -n "$(_rud_get ERROR)" ]]; then warn "$(_rud_get ERROR)"; fi
   ok "Список обновлён: $(rudirect_summary)"
@@ -366,8 +528,10 @@ rudirect_update() {
 rudirect_repair() {
   rudirect_on || { err "РФ напрямую — выключено"; return 1; }
   _rudirect_emit || return 1
+  dnsmasq_refresh || true
   systemctl enable "$RUDIRECT_UNIT" &>/dev/null || true
   systemctl enable --now "$RUDIRECT_TIMER" &>/dev/null || true
+  systemctl enable --now "${RUDIRECT_TIMER%.timer}-domains.timer" &>/dev/null || true
   "$RUDIRECT_SCRIPT" apply || { err "Не удалось применить — журнал «РФ напрямую»"; return 1; }
   rudirect_rules_ok || { err "Правила не на месте и после починки — журнал «РФ напрямую»"; return 1; }
   ok "Правила на месте: $(rudirect_summary)"
@@ -408,7 +572,7 @@ _rud_entry_norm() {  # ввод → нормальная запись или п�
     echo "${v%/32}"     # одиночный адрес — без /32: «1.2.3.4» и «1.2.3.4/32» — одна запись
     return 0
   fi
-  v="${raw,,}"; v="${v#*://}"; v="${v%%/*}"; v="${v%%:*}"
+  v="${raw,,}"; v="${v#*://}"; v="${v%%/*}"; v="${v%%:*}"; v="${v#\*.}"   # *.example.com → example.com
   valid_domain "$v" && echo "$v"
 }
 
@@ -453,24 +617,40 @@ rudirect_list_del() {  # direct|tunnel запись|all
 
 _rud_reapply() {
   rudirect_on || { info "РФ напрямую выключено — вступит в силу при включении"; return 0; }
+  # Список доменов правили: dnsmasq перечитывает его, набор — до правил
+  dnsmasq_refresh || true
   _rudirect_emit && "$RUDIRECT_SCRIPT" apply || { err "Не удалось применить — журнал «РФ напрямую»"; return 1; }
 }
 
+# Таймер молчит дольше трёх часов (сброшен, заглох) — перезапустить. Таймер
+# доменов (раз в 10 минут) — тот же надзор, порог час: иначе без шифрованного
+# DNS адреса доменов устареют до TTL набора.
 rudirect_watchdog() {
   rudirect_on || return 0
   blocklist_watchdog "$RUDIRECT_DIR/heal" "$RUDIRECT_CONF" "$RUDIRECT_UNIT" "$RUDIRECT_TIMER" _rudirect_emit
+  if [[ -f "$RUDIRECT_DIR/domains" ]]; then
+    local age
+    age=$(( $(date +%s) - $(stat -c %Y "$RUDIRECT_DIR/domains" 2>/dev/null || echo 0) ))
+    if (( age >= 3600 )); then
+      touch "$RUDIRECT_DIR/domains"
+      timer_heal "${RUDIRECT_TIMER%.timer}-domains.timer"
+      systemctl start --no-block "${RUDIRECT_TIMER%.timer}-domains.service" &>/dev/null || true
+    fi
+  fi
 }
 
 rudirect_remove() {
-  remove_unit "$RUDIRECT_TIMER" "${RUDIRECT_TIMER%.timer}.service" "$RUDIRECT_UNIT"
+  remove_unit $(rudirect_units)
+  _rud_set ON 0
   rudirect_down
   fw_saved_forget "$RUDIRECT_TAG"
+  if dns_installed; then dns_rules_down; dnsmasq_down; fi
   rm -rf "$RUDIRECT_DIR" "$RUDIRECT_SCRIPT" "$RUDIRECT_LOG"
 }
 
 # ── Меню ──────────────────────────────────────────────────
 _rudirect_show() {
-  local upd err c
+  local upd err c dom
   hdr "РФ напрямую"
   echo -e "  ${D}Клиенты в туннеле (WARP, Xray, tun2socks, exit-ноды) ходят к сетям России мимо"
   echo -e "  него, прямо с сервера. Полезно, когда сервер в России, а выход — за границей.${N}"
@@ -489,6 +669,16 @@ _rudirect_show() {
   fi
   if rudirect_tg_on; then echo -e "  Telegram  : ${G}напрямую${N} ${D}— с адреса сервера${N}"
   else echo -e "  Telegram  : ${D}через туннель${N}"; fi
+  dom=$(_rud_domains | grep -c . || true)
+  if (( dom )); then
+    echo -e "  Домены    : ${C}$dom${N} ${D}— серверный резолв раз в 10 минут${N}"
+    case "$(dnsmasq_mode)" in
+      dnsmasq)  echo -e "  DNS домены: ${G}● через dnsmasq${N}" ;;
+      fallback) echo -e "  DNS домены: ${Y}▲ dnsmasq не работает — DNS напрямую в dnscrypt${N}" ;;
+      no-ipset) echo -e "  DNS домены: ${Y}▲ сборка dnsmasq без ipset — только серверный резолв${N}" ;;
+      *)        echo -e "  DNS домены: ${D}○ шифрованный DNS выключен — только серверный резолв${N}" ;;
+    esac
+  fi
   upd=$(_rud_get UPDATED)
   [[ -n "$upd" ]] && echo -e "  Список    : обновлён $(date -d "@$upd" '+%d.%m.%Y %H:%M' 2>/dev/null) ${D}($(_rud_get SRC))${N}"
   err=$(_rud_get ERROR)
